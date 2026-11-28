@@ -273,19 +273,12 @@ class Database:
     async def delete_tracker(self, tracker_id: int) -> None:
         await self._execute("DELETE FROM trackers WHERE id = ?", (tracker_id,))
 
-    async def record_price(self, tracker_id: int, price: float, airline: Optional[str]) -> None:
-        """Store a successful check: price history row, last price, failure counter reset."""
-        async with self._connect() as db:
-            await db.execute(
-                "UPDATE trackers SET last_price_found = ?, last_checked_at = ?, consecutive_failures = 0"
-                " WHERE id = ?",
-                (price, _now(), tracker_id),
-            )
-            await db.execute(
-                "INSERT INTO price_history (tracker_id, price, airline) VALUES (?, ?, ?)",
-                (tracker_id, price, airline),
-            )
-            await db.commit()
+    async def record_price(self, tracker_id: int, price: float) -> None:
+        """Store a successful check: last price, failure counter reset."""
+        await self._execute(
+            "UPDATE trackers SET last_price_found = ?, last_checked_at = ?, consecutive_failures = 0 WHERE id = ?",
+            (price, _now(), tracker_id),
+        )
 
     async def record_no_flights(self, tracker_id: int) -> None:
         """A check that worked but found no matching flights."""

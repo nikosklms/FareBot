@@ -40,22 +40,11 @@ async def test_record_price_and_failures(db):
     assert await db.record_failure(tracker.id) == 1
     assert await db.record_failure(tracker.id) == 2
 
-    await db.record_price(tracker.id, 80.0, "Aegean")
+    await db.record_price(tracker.id, 80.0)
     updated = await db.get_tracker(tracker.id)
     assert updated.last_price_found == 80.0
     assert updated.consecutive_failures == 0
     assert updated.last_checked_at is not None
-
-
-async def test_delete_tracker_removes_price_history(db):
-    tracker = await make_tracker(db)
-    await db.record_price(tracker.id, 80.0, "Aegean")
-    await db.delete_tracker(tracker.id)
-
-    assert await db.get_tracker(tracker.id) is None
-    async with aiosqlite.connect(db.path) as conn:
-        async with conn.execute("SELECT COUNT(*) FROM price_history") as cur:
-            assert (await cur.fetchone())[0] == 0
 
 
 async def test_digest_crud_and_find(db):
@@ -154,7 +143,7 @@ async def test_find_tracker_compares_dates_and_flight_type(db):
 async def test_changing_the_search_clears_the_last_price(db):
     tracker = await db.create_tracker(user_id=1, origin_code="ATH", destination_code="LON",
                                       departure_date="2027-03-15", max_budget=80.0)
-    await db.record_price(tracker.id, 95.0, None)
+    await db.record_price(tracker.id, 95.0)
 
     updated = await db.update_tracker(tracker.id, max_budget=90.0, departure_date="2027-03-15")
     assert updated.last_price_found == 95.0
