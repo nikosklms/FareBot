@@ -505,7 +505,11 @@ class FastFlightsProvider(AbstractFlightProvider):
             if offers is None:
                 continue  # blocked or a network error: says nothing about the page format
             if any(not _is_summary(offer) for offer in offers):
-                return None  # the parser read real flights, with airlines and times
+                if any(offer.typical_min or offer.typical_max for offer in offers):
+                    return None  # the parser read real flights, with airlines, times and Google's typical price
+                # Without the typical price every discount is 0% and /explore's discount ranking is meaningless.
+                empty.append(f"{route}: flights were read, but not Google's typical price, so discounts show 0%")
+                continue
             empty.append(f"{route}: the page loaded but had no flights" if not offers
                          else f"{route}: flights were found, but without airlines or times")
         if unreadable or len(empty) == len(HEALTH_ROUTES):
