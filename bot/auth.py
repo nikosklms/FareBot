@@ -18,6 +18,7 @@ REQUESTED = "📨 <b>Access requested.</b> You'll get a message here as soon as 
 WAITING = "⏳ Your access request is still waiting for approval."
 DENIED_TEXT = "⛔ <b>Access denied</b>: you are not authorized to use this bot."
 EDITED = "✏️ I don't act on edited messages. Send it again as a new message."
+QUOTED_CHARS = 200  # of a newcomer's first message, in the access request
 
 
 def admin_id() -> Optional[int]:
@@ -139,6 +140,8 @@ async def _handle_outsider(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def _send_request(context: ContextTypes.DEFAULT_TYPE, admin: int, user: User, attempted: str) -> None:
+    if len(attempted) > QUOTED_CHARS:  # a long first message would push the request past Telegram's 4096 characters
+        attempted = attempted[:QUOTED_CHARS] + "…"
     text = (f"🙋 <b>Access request</b>\n\n👤 {describe_user(user.id, _handle(user), user.full_name)}\n"
             f"💬 <b>First message</b>: <code>{escape(attempted)}</code>")
     try:

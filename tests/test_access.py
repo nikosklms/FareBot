@@ -126,3 +126,10 @@ async def test_users_lists_only_the_newest_so_it_fits_one_message(bot):
     assert "❌ <b>Denied</b> (100)" in text and f"…and {100 - LISTED} earlier" in text
     assert "1099" in text and "<code>1000</code>" not in text  # the newest are shown
     assert len(bot.telegram.last_buttons()) <= 100
+
+
+async def test_a_long_first_message_still_reaches_the_admin_shortened(bot):
+    await bot.send("x" * 4000, user_id=OTHER)
+    request = next(p for e, p in bot.telegram.calls if e == "sendMessage" and p["chat_id"] == USER_ID)
+    assert "Access request" in request["text"] and "x" * 200 + "…" in request["text"]
+    assert len(request["text"]) < 500
