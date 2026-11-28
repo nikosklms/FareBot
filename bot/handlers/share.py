@@ -90,6 +90,8 @@ def parse_digest(parts: list[str]) -> dict:
     if not (CODE.match(origin) and region in REGION_LABELS and len(hhmm) == 4 and int(hhmm[:2]) < 24
             and int(hhmm[2:]) < 60 and 1 <= settings["limit"] <= MAX_RESULTS and (days or start)):
         raise ValueError(parts)
+    if end is not None and not (end and end > start):
+        raise ValueError(parts)  # an end date that's malformed or not after the start: nothing to search
     return settings
 
 

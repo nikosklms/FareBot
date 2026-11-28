@@ -45,6 +45,14 @@ def test_broken_payloads_are_refused():
         assert parse_payload(bad) is None, bad
 
 
+def test_digest_links_need_an_end_after_the_start():
+    reversed_dates = share_payload(digest(departure_date="2027-01-10", departure_date_end="2027-01-01"))
+    bad_end = share_payload(digest(departure_date="2027-01-10", departure_date_end="2027-01-01")).replace("20270101", "2027")
+    assert parse_payload(reversed_dates) is None
+    assert parse_payload(bad_end) is None
+    assert parse_payload(share_payload(digest(departure_date="2027-01-01", departure_date_end="2027-01-10")))
+
+
 async def test_share_button_sends_a_link(bot):
     created = await bot.services.db.create_tracker(USER_ID, "ATH", "LON", future(10), 100.0)
     await bot.send("/mytracks")
