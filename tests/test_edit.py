@@ -1,5 +1,6 @@
 from database.models import ACTIVE, APPROVED, EXPIRED, PAUSED
 from tests.fakes import USER_ID, future
+from utils.date_parser import today_local
 
 OTHER_USER = 456
 
@@ -221,3 +222,12 @@ async def test_editing_dates_cant_create_a_duplicate(bot):
     await bot.send(future(5))
     assert f"Tracker #{first.id} already watches exactly that" in bot.telegram.last_text
     assert (await db.get_tracker(second.id)).departure_date == future(9)
+
+
+async def test_a_digest_moved_to_later_the_same_day_still_runs(bot):
+    digest = await make_digest(bot)
+    bot.services.digest_runs[digest.id] = today_local()  # it already ran today
+    await bot.press(f"dash:edit:d:{digest.id}")
+    await bot.press("edit:field:time")
+    await bot.send("21:00")
+    assert digest.id not in bot.services.digest_runs
