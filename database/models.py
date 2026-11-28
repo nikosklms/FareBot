@@ -15,7 +15,6 @@ DENIED = "DENIED"
 EVERYONE = 0
 
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-SORT_MODES = ("discount", "price", "both")
 
 
 @dataclass
