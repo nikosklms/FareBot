@@ -180,6 +180,8 @@ async def save(update: Update, context: Context, **changes: Any) -> int:
             schedule_tracker(context.job_queue, item)
     else:
         item = await services.db.update_digest(item.id, **changes)
+        if {"delivery_day", "delivery_time"} & set(changes):
+            services.digest_runs.pop(item.id, None)  # it may be due again today at the new time
         window_changed = {"days_ahead", "departure_date"} & set(changes)
         if window_changed and item.status == EXPIRED:
             notes.append("It's active again with the new departures."
