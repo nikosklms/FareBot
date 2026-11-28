@@ -211,7 +211,7 @@ async def check_tracker(services: Services, bot: Bot, tracker_id: int) -> bool:
     lowest = top[0]
     if partial and lowest.price >= tracker.max_budget:
         return True  # some days couldn't be searched, so this may not be the real lowest price: don't record it
-    await db.record_price(tracker.id, lowest.price, lowest.airline)
+    await db.record_price(tracker.id, lowest.price)
     logger.info("[TRACKER] #%d %s -> %s lowest %s (budget %s)", tracker.id, tracker.origin_code,
                 tracker.destination_code, eur(lowest.price), eur(tracker.max_budget))
     if lowest.price >= tracker.max_budget:

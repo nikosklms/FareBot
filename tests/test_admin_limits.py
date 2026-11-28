@@ -284,7 +284,7 @@ async def test_editing_someones_budget_says_they_get_the_alert(bot):
     await members(bot)
     db = bot.services.db
     tracker = await db.create_tracker(MARIA, "ATH", "LON", future(10), 100.0)
-    await db.record_price(tracker.id, 80.0, "Aegean")
+    await db.record_price(tracker.id, 80.0)
     await bot.press(f"dash:edit:t:{tracker.id}")
     await bot.press("edit:field:budget")
     await bot.send("90")

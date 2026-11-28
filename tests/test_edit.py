@@ -168,7 +168,7 @@ async def test_only_the_newest_wizard_answers_typed_text(bot):
 
 async def test_warns_when_new_budget_is_above_last_price(bot):
     tracker = await make_tracker(bot)
-    await bot.services.db.record_price(tracker.id, 499.0, "Asiana")
+    await bot.services.db.record_price(tracker.id, 499.0)
     await bot.press(f"dash:edit:t:{tracker.id}")
     await bot.press("edit:field:budget")
     await bot.send("949")
