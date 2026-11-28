@@ -9,4 +9,6 @@ services:
       TIMEZONE: ${TIMEZONE:?Set TIMEZONE in .env, e.g. TIMEZONE=Europe/Athens}
     volumes:
       - ./data:/data
+      # env_file is read only when the container is created; the bot re-reads ALLOWED_USERS from this file.
+      - ./.env:/app/.env:ro
     stop_grace_period: 30s
