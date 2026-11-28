@@ -132,38 +132,18 @@ def build_google_flights_url(
         return f"https://www.google.com/travel/flights?q={urllib.parse.quote(text_query)}&curr={currency}"
 
 def _extract_typical_price_range(payload: Any) -> tuple[Optional[float], Optional[float]]:
-    """Extract typical min and max price baseline range from Google Flights JSON payload."""
-    # Strategy 1: Direct lookup in payload[5] price insight node if present
+    """Google's typical price range for the route, from the price insight node at payload[5].
+
+    (None, None) when it isn't there; the daily health check reports that, since every discount is then 0%.
+    """
     if isinstance(payload, list) and len(payload) > 5 and isinstance(payload[5], list):
         p5 = payload[5]
         if len(p5) >= 6:
             if isinstance(p5[4], list) and len(p5[4]) >= 2 and isinstance(p5[4][1], (int, float)):
                 if isinstance(p5[5], list) and len(p5[5]) >= 2 and isinstance(p5[5][1], (int, float)):
                     min_val, max_val = float(p5[4][1]), float(p5[5][1])
-                    # A known position, so any sane range counts (a cheap route can be €12-35).
-                    # Strategy 2's bounds are there to skip times like [13, 25] while scanning.
-                    if 0 < min_val < max_val:
+                    if 0 < min_val < max_val:  # a cheap route can be €12-35
                         return min_val, max_val
-
-    # Strategy 2: Walk for explicit Google price insight node structure [enum_val, [None, curr], ..., [None, min], [None, max]]
-    candidates = []
-    def _walk(obj):
-        if isinstance(obj, list):
-            if len(obj) >= 6:
-                for i in range(len(obj) - 1):
-                    item1, item2 = obj[i], obj[i+1]
-                    if (isinstance(item1, list) and len(item1) >= 2 and item1[0] is None and isinstance(item1[1], (int, float)) and
-                        isinstance(item2, list) and len(item2) >= 2 and item2[0] is None and isinstance(item2[1], (int, float))):
-                        v1, v2 = float(item1[1]), float(item2[1])
-                        # Filter out time arrays like [13, 25] or [14, 10]
-                        if 15 <= v1 <= 3000 and 20 <= v2 <= 5000 and (v2 - v1) >= 10:
-                            candidates.append((v1, v2))
-            for child in obj:
-                _walk(child)
-
-    _walk(payload)
-    if candidates:
-        return candidates[0]
     return None, None
 
 def parse_google_flights_payload_generic(
