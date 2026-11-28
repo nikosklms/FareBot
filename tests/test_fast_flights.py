@@ -488,10 +488,11 @@ async def test_an_empty_range_is_empty_not_a_failure():
     await provider.close()
 
 
-def flights_page(airline="Aegean", times=True):
+def flights_page(airline="Aegean", times=True, typical=True):
     leg = [None]*8 + ([[8, 5], None, [10, 30]] if times else [None, None, None]) + [None]*11 + [["flight_meta"]]
     payload = [[None, [airline], [leg]], [[None, 120.0]]]
-    return f"<script class=\"ds:1\">data:{json.dumps([payload])},</script>"
+    insight = [None, None, None, None, [None, 90], [None, 150]] if typical else None
+    return f"<script class=\"ds:1\">data:{json.dumps([payload, None, None, None, None, insight])},</script>"
 
 
 class PagesClient:
@@ -541,6 +542,17 @@ async def test_health_check_reports_flights_without_details():
     client = PagesClient(flights_page(times=False), flights_page(times=False))
     problem = await FastFlightsProvider(client=client).check_health()
     assert problem.count("without airlines or times") == 2
+
+
+async def test_health_check_reports_flights_without_the_typical_price():
+    client = PagesClient(flights_page(typical=False), flights_page(typical=False))
+    problem = await FastFlightsProvider(client=client).check_health()
+    assert problem.count("not Google's typical price") == 2
+
+
+async def test_health_check_passes_if_only_one_route_lacks_the_typical_price():
+    provider = FastFlightsProvider(client=PagesClient(flights_page(typical=False), flights_page()))
+    assert await provider.check_health() is None
 
 
 async def test_health_check_passes_if_the_second_route_works():
