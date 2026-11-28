@@ -21,6 +21,9 @@ MAX_TRACKERS_PER_USER = 20
 # Everyone except the admin (the first ALLOWED_USERS ID) gets lower limits.
 MEMBER_MAX_ACTIVE = 3        # active trackers plus digests
 MEMBER_MAX_RANGE_DAYS = 180  # longest date range or days ahead (the admin can use MAX_RANGE_DAYS)
+# A digest's window, for everyone: a 60-day Europe digest is ~2,300 searches every week. Google blocked
+# the bot after ~25,000 searches in a row, which a few 180-day digests at the same hour would pass.
+DIGEST_MAX_DAYS = 60
 MAX_CONSECUTIVE_FAILURES = 3
 
 

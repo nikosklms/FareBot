@@ -10,7 +10,7 @@ from bot.formatting import budget_text, digest_card, flight_type_label
 from bot.keyboards import (
     DEFAULT_RESULT_LIMIT, RESULT_LIMITS, button, flight_types, markup, pairs, regions, result_limits, sort_modes,
 )
-from bot.auth import limit_reached, max_active, max_range_days
+from bot.auth import limit_reached, max_active, max_digest_days
 from bot.services import get_services
 from bot.wizard import (
     DIRECT_WORDS, MAX_BUDGET, TEXT, Context, Steps, airport_step, choice_step, draft, origin_question, parse_price,
@@ -70,7 +70,7 @@ async def _shortcut(update: Update, context: Context, args: list[str]) -> None:
         await update.message.reply_text(f"❌ I don't know '{escape(args[0])}'. Type a city or airport name, or a code like ATH.")
         return
     days = int(float(numbers[0])) if numbers else DEFAULT_DAYS
-    limit = await max_range_days(get_services(context).db, update.effective_user.id)
+    limit = await max_digest_days(get_services(context).db, update.effective_user.id)
     if not 1 <= days <= limit:
         await update.message.reply_text(f"❌ Days ahead must be between 1 and {limit}.")
         return
@@ -112,7 +112,7 @@ async def ask_budget(update: Update, context: Context) -> int:
 
 
 async def ask_window(update: Update, context: Context) -> int:
-    limit = await max_range_days(get_services(context).db, update.effective_user.id)
+    limit = await max_digest_days(get_services(context).db, update.effective_user.id)
     await respond(update, f"🎯 <b>Budget</b>: {budget_text(draft(context, DRAFT)['budget'])}\n\n"
                           "📅 <b>Step 5/9</b>: Which departures should each digest cover? Tap or type a number of "
                           "days ahead, or pick fixed dates on the calendar:",
@@ -265,7 +265,7 @@ def conversation() -> ConversationHandler:
         SORT: [choice_step("dig:sort", sort_picked, "discount|price|both")],
         BUDGET: [choice_step("dig:bud", budget_picked, "|".join(map(str, [*BUDGET_OPTIONS, 0]))),
                  MessageHandler(TEXT, budget_typed)],
-        WINDOW: timeframe_step("dig:when", WINDOW, days_picked, dates_picked, STEPS.again),
+        WINDOW: timeframe_step("dig:when", WINDOW, days_picked, dates_picked, STEPS.again, max_digest_days),
         FLIGHT_TYPE: [choice_step("dig:direct", flight_type_picked, "0|1")],
         DAY: [choice_step("dig:day", day_picked, "|".join(WEEKDAYS))],
         TIME: [choice_step("dig:time", time_picked, "|".join(TIME_OPTIONS)), MessageHandler(TEXT, time_typed)],

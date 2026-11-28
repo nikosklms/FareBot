@@ -19,7 +19,7 @@ from telegram.ext import CallbackQueryHandler, ContextTypes
 from bot.formatting import budget_text, eur, flight_type_label
 from bot.handlers.dashboard import DIGEST, TRACKER, label_for, load_owned
 from bot.handlers.digest import MAX_RESULTS, create_digest
-from bot.auth import max_range_days
+from bot.auth import max_digest_days, max_range_days
 from bot.handlers.track import FREQUENCIES, TrackerRejected, create_tracker_for_user, tracker_created_text
 from bot.keyboards import button
 from bot.services import get_services
@@ -132,7 +132,7 @@ def preview(kind: str, s: dict) -> str:
 
 async def _dates_problem(db: Database, kind: str, s: dict, user_id: int) -> Optional[str]:
     """Why this user can't add it: its dates have passed, or it's longer than they may search."""
-    limit = await max_range_days(db, user_id)
+    limit = await (max_digest_days if kind == "g" else max_range_days)(db, user_id)
     if kind == "g" and s["days"]:
         too_long = s["days"] > limit
     elif is_past(s["start"]):
