@@ -7,7 +7,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from bot.keyboards import button
 from bot.services import get_services
-from config import MAX_TRACKERS_PER_USER, MEMBER_MAX_ACTIVE, MEMBER_MAX_RANGE_DAYS, get_allowed_users
+from config import DIGEST_MAX_DAYS, MAX_TRACKERS_PER_USER, MEMBER_MAX_ACTIVE, MEMBER_MAX_RANGE_DAYS, get_allowed_users
 from database.db import Database
 from database.models import DENIED, EVERYONE, PENDING, Limits
 from utils.date_parser import MAX_RANGE_DAYS
@@ -52,6 +52,11 @@ async def max_active(db: Database, user_id: int) -> int:
 async def max_range_days(db: Database, user_id: int) -> int:
     """The longest date range (or days ahead) a user may search."""
     return (await limits_for(db, user_id)).max_range_days
+
+
+async def max_digest_days(db: Database, user_id: int) -> int:
+    """The longest window a digest may cover: the user's own limit, capped at DIGEST_MAX_DAYS for everyone."""
+    return min(await max_range_days(db, user_id), DIGEST_MAX_DAYS)
 
 
 async def limit_reached(db: Database, user_id: int) -> str:

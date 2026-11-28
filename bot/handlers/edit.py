@@ -18,7 +18,7 @@ from bot.handlers.dashboard import (
 from bot.handlers.digest import BUDGET_OPTIONS, DAY_OPTIONS, DEFAULT_DAYS, MAX_RESULTS, TIME_OPTIONS, parse_clock
 from bot.handlers.track import FREQUENCIES
 from bot.keyboards import RESULT_LIMITS, button, flight_types, markup, pairs, result_limits, sort_modes
-from bot.auth import limit_reached, max_range_days
+from bot.auth import limit_reached, max_digest_days
 from bot.services import get_services
 from bot.wizard import (
     parse_price,
@@ -270,7 +270,7 @@ async def frequency_picked(update: Update, context: Context, value: str) -> int:
 
 async def ask_window(update: Update, context: Context) -> int:
     item = await _item(update, context)
-    limit = await max_range_days(get_services(context).db, update.effective_user.id)
+    limit = await max_digest_days(get_services(context).db, update.effective_user.id)
     await _show(update, context, f"📅 Now: {digest_window_text(item)}\n\nWhich departures should each digest cover? "
                           "Tap or type a number of days ahead, or pick fixed dates:",
                   timeframe_keyboard("edit:when", DAY_OPTIONS, DEFAULT_DAYS, limit))
@@ -362,7 +362,8 @@ def conversation() -> ConversationHandler:
         DATES: dates_step("edit:date", DATES, dates_picked, ask_dates),
         FLIGHTS: [choice_step("edit:direct", flights_picked, "0|1")],
         FREQUENCY: [choice_step("edit:freq", frequency_picked, "|".join(map(str, FREQUENCIES)))],
-        WINDOW: timeframe_step("edit:when", WINDOW, window_days_picked, window_dates_picked, ask_window),
+        WINDOW: timeframe_step("edit:when", WINDOW, window_days_picked, window_dates_picked, ask_window,
+                                max_digest_days),
         SORT: [choice_step("edit:sort", sort_picked, "discount|price|both")],
         LIMIT: [choice_step("edit:lim", limit_picked, "|".join(map(str, RESULT_LIMITS))), MessageHandler(TEXT, limit_typed)],
         DAY: [choice_step("edit:day", day_picked, "|".join(WEEKDAYS))],

@@ -55,7 +55,7 @@ python main.py
 
 As the admin you can change limits and manage everyone's trackers and digests from the chat.
 
-- **`/limits`** sets how many active trackers and digests people can have (1–20) and how many days ahead they can search (30–330), for everyone or for one person. The defaults are 3 and 180 days. Tap a number or type one. Lowering a limit doesn't pause anything people already have.
+- **`/limits`** sets how many active trackers and digests people can have (1–20) and how many days ahead they can search (30–330), for everyone or for one person. The defaults are 3 and 180 days. Tap a number or type one. Lowering a limit doesn't pause anything people already have. A digest covers at most 60 days for everyone, you included: it runs every week, and a few long ones at the same hour would get the bot blocked by Google (`DIGEST_MAX_DAYS` in `config.py`).
 - **Anyone's trackers and digests**: open a person in `/limits`, or send `/mytracks ID`, to pause, resume, edit or delete theirs. Their limits don't apply to you, and they get a message when you change something.
 - **Shortcuts** take the ID shown in `/users`: `/limits ID active 5 days 90`, `/limits everyone days 120`, `/limits ID reset`.
 

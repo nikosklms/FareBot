@@ -1,6 +1,6 @@
 """Everyone except the admin gets 3 active trackers and digests and date ranges of up to 180 days."""
 from bot.handlers.share import share_payload
-from config import MAX_TRACKERS_PER_USER, MEMBER_MAX_ACTIVE, MEMBER_MAX_RANGE_DAYS
+from config import DIGEST_MAX_DAYS, MAX_TRACKERS_PER_USER, MEMBER_MAX_ACTIVE, MEMBER_MAX_RANGE_DAYS
 from database.models import APPROVED
 from tests.fakes import USER_ID, future
 from tests.test_share import digest, tracker
@@ -41,7 +41,7 @@ async def test_members_days_ahead_are_limited_in_shortcuts_and_wizards(bot):
     await bot.send("/explore ATH europe 181", user_id=MARIA)
     assert "between 1 and 180" in bot.telegram.last_text
     await bot.send("/digest ATH europe 181", user_id=MARIA)
-    assert "between 1 and 180" in bot.telegram.last_text
+    assert f"between 1 and {DIGEST_MAX_DAYS}" in bot.telegram.last_text
 
     await bot.send("/explore", user_id=MARIA)
     await bot.send("ATH", user_id=MARIA)
@@ -97,9 +97,9 @@ async def test_shared_items_are_checked_against_the_recipients_limit(bot):
     await bot.press(f"sh:add:{long_tracker}", user_id=MARIA)
     assert await bot.services.db.count_active(MARIA) == 0
 
-    far_digest = share_payload(digest(days_ahead=200, departure_date=None, departure_date_end=None))
+    far_digest = share_payload(digest(days_ahead=DIGEST_MAX_DAYS + 1, departure_date=None, departure_date_end=None))
     await bot.send(f"/start {far_digest}", user_id=MARIA)
-    assert "covers more than 180 days" in bot.telegram.last_text
+    assert f"covers more than {DIGEST_MAX_DAYS} days" in bot.telegram.last_text
 
     await bot.send(f"/start {long_tracker}")  # the admin can add it
     assert "Add it to your account?" in bot.telegram.last_text
@@ -115,3 +115,21 @@ async def test_help_shows_each_users_own_limit(bot):
 
 def test_member_limits_are_lower_than_the_admins():
     assert MEMBER_MAX_RANGE_DAYS == 180 and MEMBER_MAX_ACTIVE == 3 < MAX_TRACKERS_PER_USER
+
+
+async def test_digests_cover_at_most_60_days_even_for_the_admin(bot):
+    await bot.send("/digest ATH europe 61")
+    assert "between 1 and 60" in bot.telegram.last_text
+    await bot.send("/digest ATH europe 60")
+    assert "Weekly digest scheduled!" in bot.telegram.last_text
+
+    await bot.send("/digest")
+    await bot.send("ATH")
+    await bot.press("dig:org:ATH")
+    await bot.press("dig:reg:asia")
+    await bot.press("dig:sort:price")
+    await bot.press("dig:bud:0")
+    await bot.send("90")
+    assert "between 1 and 60" in bot.telegram.last_text
+    await bot.press("dig:when:days:90")
+    assert bot.telegram.alerts[-1] == "Pick between 1 and 60 days."

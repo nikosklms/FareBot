@@ -37,6 +37,7 @@ OnAirport = Callable[[Update, Context, str], Awaitable[int]]
 OnDates = Callable[[Update, Context, str, Optional[str]], Awaitable[int]]
 OnDays = Callable[[Update, Context, int], Awaitable[int]]
 Ask = Callable[[Update, Context], Awaitable[int]]
+LimitFor = Callable[[Any, int], Awaitable[int]]  # (db, user_id) -> most days allowed
 
 TEXT = filters.TEXT & ~filters.COMMAND
 TASK_KEY = "running_task"
@@ -302,12 +303,13 @@ def timeframe_keyboard(prefix: str, day_options: list[int], default: int, max_da
     return markup(*pairs(day_buttons), [button("📆 Calendar", f"{prefix}:cal:open")], back=True)
 
 
-def timeframe_step(prefix: str, state: int, on_days: OnDays, on_dates: OnDates, on_back: Ask) -> list[BaseHandler]:
-    """How far ahead to look (typed or button), or specific dates from the calendar."""
+def timeframe_step(prefix: str, state: int, on_days: OnDays, on_dates: OnDates, on_back: Ask,
+                   limit_for: LimitFor = max_range_days) -> list[BaseHandler]:
+    """How far ahead to look (typed or button), or specific dates from the calendar, up to limit_for's days."""
 
     async def typed(update: Update, context: Context) -> int:
         text = update.message.text.strip()
-        limit = await max_range_days(get_services(context).db, update.effective_user.id)
+        limit = await limit_for(get_services(context).db, update.effective_user.id)
         if not text.isdecimal() or not 1 <= int(text) <= limit:
             await update.message.reply_text(
                 f"❌ Type a number of days between 1 and {limit}, or tap a button.",
@@ -318,7 +320,7 @@ def timeframe_step(prefix: str, state: int, on_days: OnDays, on_dates: OnDates, 
 
     async def picked(update: Update, context: Context) -> int:
         days = int(update.callback_query.data.rsplit(":", 1)[1])
-        limit = await max_range_days(get_services(context).db, update.effective_user.id)
+        limit = await limit_for(get_services(context).db, update.effective_user.id)
         if not 1 <= days <= limit:  # only a modified Telegram app sends other values
             await update.callback_query.answer(f"Pick between 1 and {limit} days.", show_alert=True)
             return state
@@ -328,11 +330,12 @@ def timeframe_step(prefix: str, state: int, on_days: OnDays, on_dates: OnDates, 
     return [
         MessageHandler(TEXT, typed),
         CallbackQueryHandler(picked, pattern=rf"^{prefix}:days:\d+$"),
-        *calendar_handlers(f"{prefix}:cal", state, on_dates, on_back),
+        *calendar_handlers(f"{prefix}:cal", state, on_dates, on_back, limit_for),
     ]
 
 
-def calendar_handlers(prefix: str, state: int, on_dates: OnDates, on_close: Ask) -> list[BaseHandler]:
+def calendar_handlers(prefix: str, state: int, on_dates: OnDates, on_close: Ask,
+                      limit_for: LimitFor = max_range_days) -> list[BaseHandler]:
     """Open, navigate, switch single/range mode, pick days, or close (Back) the date picker."""
 
     def picker(context: Context) -> dict[str, Any]:
@@ -389,7 +392,7 @@ def calendar_handlers(prefix: str, state: int, on_dates: OnDates, on_close: Ask)
             return state
         start, end = sorted([cal["start"] or day, day])
         end = end if end != start else None
-        limit = await max_range_days(get_services(context).db, update.effective_user.id)
+        limit = await limit_for(get_services(context).db, update.effective_user.id)
         problem = window_problem(start, end, max_days=limit)
         if problem:
             cal["start"] = None
