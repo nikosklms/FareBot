@@ -24,15 +24,21 @@ TELL_USER = {
     None: "ℹ️ Your access to this bot was removed.",
 }
 RESULT = {APPROVED: "✅ Approved", DENIED: "❌ Denied", None: "🚫 Removed"}
+# The newest people shown per group: everyone who ever wrote to the bot stays listed, and a Telegram
+# message holds 4096 characters (~65 people) and 100 buttons.
+LISTED = 15
 
 
 async def users_view(db: Database) -> tuple[str, InlineKeyboardMarkup]:
-    users = await db.list_users()
-    groups = {status: [u for u in users if u.status == status] for status in (PENDING, APPROVED, DENIED)}
+    users = await db.list_users()  # oldest request first
+    everyone = {status: [u for u in users if u.status == status] for status in (PENDING, APPROVED, DENIED)}
+    groups = {status: group[-LISTED:] for status, group in everyone.items()}
     always = get_allowed_users()
     lines = ["👥 <b>Users</b>", "", f"👑 <b>Always allowed</b> (ALLOWED_USERS): {len(always)}"]
     for status, title in ((PENDING, "⏳ <b>Waiting</b>"), (APPROVED, "✅ <b>Approved</b>"), (DENIED, "❌ <b>Denied</b>")):
-        lines += ["", f"{title} ({len(groups[status])})"]
+        lines += ["", f"{title} ({len(everyone[status])})"]
+        hidden = len(everyone[status]) - len(groups[status])
+        lines += [f"• …and {hidden} earlier"] if hidden else []
         lines += [f"• {describe_user(u.user_id, u.username, u.full_name)}" for u in groups[status]] or ["• nobody"]
     lines += ["", "💡 Tap an ID to copy it, for <code>/limits ID</code> or <code>/mytracks ID</code>."]
 

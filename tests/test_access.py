@@ -112,3 +112,17 @@ async def test_an_old_request_stays_put_after_the_user_was_removed(bot):
     assert "isn't on the list anymore" in bot.telegram.alerts[-1]
     assert len(bot.telegram.calls_to("editMessageText")) == edits  # not replaced by the /users list
     assert bot.telegram.calls[-1][0] == "editMessageReplyMarkup"
+
+
+async def test_users_lists_only_the_newest_so_it_fits_one_message(bot):
+    from bot.handlers.access import LISTED
+    db = bot.services.db
+    for uid in range(1000, 1100):
+        await db.request_access(uid, f"@stranger{uid}", "A Long Stranger Name")
+        await db.set_user_status(uid, DENIED)
+    await bot.send("/users")
+    text = bot.telegram.last_text
+    assert len(text) <= 4096
+    assert "❌ <b>Denied</b> (100)" in text and f"…and {100 - LISTED} earlier" in text
+    assert "1099" in text and "<code>1000</code>" not in text  # the newest are shown
+    assert len(bot.telegram.last_buttons()) <= 100
