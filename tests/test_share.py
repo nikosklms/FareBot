@@ -1,6 +1,7 @@
 import re
 
-from bot.handlers.share import parse_payload, share_payload
+from bot.handlers.share import ADD, parse_payload, share_payload
+from bot.wizard import MAX_BUDGET
 from database.models import Digest, Tracker
 from tests.fakes import USER_ID, future
 
@@ -32,9 +33,10 @@ def test_payloads_round_trip_and_fit_telegrams_limits():
     _, s = parse_payload(share_payload(digest(days_ahead=30, departure_date=None, departure_date_end=None)))
     assert (s["days"], s["start"]) == (30, None)
 
-    # The longest realistic link still fits the 64-character start parameter and, with "sh:add:", callback data.
-    longest = share_payload(digest(max_budget=99999.99))
-    assert len(longest) + len("sh:add:") <= 64
+    # The longest allowed link (at MAX_BUDGET) still fits Telegram's 64-byte start and callback_data limits.
+    longest = share_payload(digest(max_budget=MAX_BUDGET))
+    assert len(longest.encode()) <= 64
+    assert len((ADD + longest).encode()) <= 64
     assert re.fullmatch(r"[A-Za-z0-9_-]+", longest)
 
 

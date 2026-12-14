@@ -28,7 +28,7 @@ from database.models import WEEKDAYS, Digest, Tracker
 from services.airports_data import REGION_LABELS, region_display_name
 from utils.date_parser import describe_window, is_past, window_problem
 
-ADD, DISMISS = "sh:add:", "sh:no"
+ADD, LEGACY_ADD, DISMISS = "sa:", "sh:add:", "sh:no"
 SORTS = {"discount": "d", "price": "p", "both": "b"}
 CODE = re.compile(r"^[A-Z]{3}$")
 
@@ -166,7 +166,8 @@ async def add_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.answer()
         await query.edit_message_text("👌 Not added.")
         return
-    parsed = parse_payload(query.data.removeprefix(ADD))
+    raw = query.data.removeprefix(ADD) if query.data.startswith(ADD) else query.data.removeprefix(LEGACY_ADD)
+    parsed = parse_payload(raw)
     problem = parsed and await _dates_problem(get_services(context).db, *parsed, query.from_user.id)
     if not parsed or problem:
         await query.answer("This link can't be used anymore.", show_alert=True)
@@ -208,5 +209,5 @@ async def share_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 share_handlers = [
     CallbackQueryHandler(share_pressed, pattern=rf"^sh:link:[{TRACKER}{DIGEST}]:\d+$"),
-    CallbackQueryHandler(add_pressed, pattern=rf"^({re.escape(ADD)}|{DISMISS}$)"),
+    CallbackQueryHandler(add_pressed, pattern=rf"^({re.escape(ADD)}|{re.escape(LEGACY_ADD)}|{DISMISS}$)"),
 ]
