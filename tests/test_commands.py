@@ -44,3 +44,19 @@ async def test_unexpected_errors_are_reported_to_the_user(bot, monkeypatch):
     monkeypatch.setattr(bot.services.db, "list_trackers", broken)
     await bot.send("/mytracks")
     assert "Something went wrong" in bot.telegram.last_text
+
+
+async def test_polling_network_error_logs_concise_warning_without_traceback(bot, caplog):
+    import logging
+    from types import SimpleNamespace
+    from telegram.error import NetworkError
+    from bot.handlers.common import error_handler
+
+    ctx = SimpleNamespace(error=NetworkError("Temporary failure in name resolution"), bot=bot.app.bot)
+    with caplog.at_level(logging.WARNING, logger="bot.handlers.common"):
+        await error_handler(None, ctx)
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.WARNING
+    assert caplog.records[0].exc_info is None
+    assert "Temporary failure in name resolution" in caplog.records[0].message
+    assert bot.telegram.calls_to("sendMessage") == []

@@ -170,7 +170,7 @@ def parse_google_flights_payload_generic(
     if not script:
         if strict:
             raise PageFormatError("the page has no script.ds:1 block, where the flight data used to be")
-        logger.warning(f"[PARSER_WARN] Could not find script.ds:1 tag in HTML response for {default_origin} -> {default_destination} ({len(html)} bytes)")
+        logger.debug(f"[PARSER] Could not find script.ds:1 tag in HTML response for {default_origin} -> {default_destination} ({len(html)} bytes)")
         return offers
 
     try:

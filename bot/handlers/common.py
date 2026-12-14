@@ -1,7 +1,7 @@
 import logging
 
 from telegram import Update
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
 from bot.handlers.share import open_shared
@@ -83,6 +83,9 @@ async def noop_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update is None and isinstance(context.error, NetworkError):
+        logger.warning("Telegram polling network error: %s", context.error)
+        return
     logger.error("Unhandled error while processing an update", exc_info=context.error)
     if isinstance(context.error, BadRequest) and "not modified" in str(context.error):
         return
