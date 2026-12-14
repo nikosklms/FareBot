@@ -101,3 +101,19 @@ async def test_wizard_budget_rejects_nan_and_infinity(bot):
         assert "price above 0" in bot.telegram.last_text, bad
     await bot.send("45,50")
     assert "Step 6/6" in bot.telegram.last_text and "€45.50" in bot.telegram.last_text
+
+
+async def test_rejects_same_origin_and_destination(bot):
+    await bot.send(f"/track ATH ATH {future(5)} 100")
+    assert "must be different" in bot.telegram.last_text
+
+    await bot.press(f"trk:add:ATH:ATH:{future(5)}::80.00:0")
+    assert bot.telegram.alerts[-1] == "This button doesn't work."
+
+    await bot.send("/track")
+    await bot.press("trk:org:ATH")
+    await bot.send("ATH")
+    await bot.press("trk:dst:ATH")
+    assert "must be different" in bot.telegram.last_text
+    assert "Step 3/6" not in bot.telegram.last_text
+    assert await bot.services.db.list_trackers(USER_ID) == []

@@ -205,3 +205,16 @@ async def test_calendar_rejects_ranges_over_330_days(bot):
     await bot.press(f"src:date:cal:day:{future(340)}")
     assert "range is too long" in bot.telegram.last_text
     assert "Step 4/4" not in bot.telegram.last_text
+
+
+async def test_rejects_same_origin_and_destination(bot, provider):
+    await bot.send(f"/search ATH ATH {future(5)}")
+    assert "must be different" in bot.telegram.last_text
+    assert provider.queries == []
+
+    await bot.send("/search")
+    await bot.press("src:org:ATH")
+    await bot.send("ATH")
+    await bot.press("src:dst:ATH")
+    assert "must be different" in bot.telegram.last_text
+    assert "Step 3/4" not in bot.telegram.last_text

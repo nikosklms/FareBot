@@ -65,7 +65,8 @@ def parse_tracker(parts: list[str]) -> dict:
         "origin": origin, "destination": destination, "start": _iso(start), "end": _iso(end) if end != "0" else None,
         "direct_only": direct == "1", "budget": int(cents) / 100, "hours": int(hours),
     }
-    if not (CODE.match(origin) and CODE.match(destination) and settings["start"] and settings["budget"] > 0
+    if not (CODE.match(origin) and CODE.match(destination) and origin != destination
+            and settings["start"] and settings["budget"] > 0
             and settings["hours"] in FREQUENCIES and direct in ("0", "1")):
         raise ValueError(parts)
     if settings["end"] is not None and settings["end"] < settings["start"]:

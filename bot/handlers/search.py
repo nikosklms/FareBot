@@ -58,6 +58,9 @@ async def _shortcut(update: Update, context: Context, args: list[str]) -> None:
         unknown = args[0] if not origin else args[1]
         await update.message.reply_text(f"❌ I don't know '{escape(unknown)}'. Type a city or airport name, or a code like ATH.")
         return
+    if origin == destination:
+        await update.message.reply_text("❌ Origin and destination must be different.")
+        return
     try:
         start_date, end_date = parse_date_or_range(args[2])
     except ValueError:
@@ -139,7 +142,13 @@ async def origin_picked(update: Update, context: Context, code: str) -> int:
 
 
 async def destination_picked(update: Update, context: Context, code: str) -> int:
-    draft(context, DRAFT)["destination"] = code
+    d = draft(context, DRAFT)
+    if code == d["origin"]:
+        await respond(update, f"❌ Origin and destination must be different ({code} → {code}). "
+                              "Where are you flying to?",
+                      markup([button("🌍 Whole Region Instead", REGION_PICKER)], back=True))
+        return DESTINATION
+    d["destination"] = code
     return await STEPS.next(update, context)
 
 

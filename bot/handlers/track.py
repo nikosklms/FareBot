@@ -51,6 +51,8 @@ async def create_tracker_for_user(
     direct_only: bool = False,
 ) -> Tracker:
     """The one place trackers are created: enforces the limit and refuses duplicates."""
+    if origin == destination:
+        raise TrackerRejected("❌ Origin and destination must be different.")
     services = get_services(context)
     if await services.db.count_active(user_id) >= await max_active(services.db, user_id):
         raise TrackerRejected(await limit_reached(services.db, user_id))
@@ -99,7 +101,7 @@ async def track_button_pressed(update: Update, context: Context) -> None:
                     date.fromisoformat(day)  # rejects impossible dates like 2026-02-31
             limit = await max_range_days(get_services(context).db, query.from_user.id)
             problem = window_problem(start, end, max_days=limit)
-            if end and end <= start:
+            if origin == destination or (end and end <= start):
                 problem = "This button doesn't work."
         except ValueError:
             pass
@@ -140,6 +142,9 @@ async def _shortcut(update: Update, context: Context, args: list[str]) -> None:
     if not origin or not destination:
         unknown = args[0] if not origin else args[1]
         await update.message.reply_text(f"❌ I don't know '{escape(unknown)}'. Type a city or airport name, or a code like ATH.")
+        return
+    if origin == destination:
+        await update.message.reply_text("❌ Origin and destination must be different.")
         return
     budget = parse_price(args[3])
     try:
@@ -216,7 +221,12 @@ async def origin_picked(update: Update, context: Context, code: str) -> int:
 
 
 async def destination_picked(update: Update, context: Context, code: str) -> int:
-    draft(context, DRAFT)["destination"] = code
+    d = draft(context, DRAFT)
+    if code == d["origin"]:
+        await respond(update, f"❌ Origin and destination must be different ({code} → {code}). "
+                              "Where are you flying to?", markup(back=True))
+        return DESTINATION
+    d["destination"] = code
     return await STEPS.next(update, context)
 
 

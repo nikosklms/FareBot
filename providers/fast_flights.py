@@ -399,6 +399,8 @@ class FastFlightsProvider(AbstractFlightProvider):
         currency: str,
         direct_only: bool,
     ) -> List[FlightOffer]:
+        # Only destinations expand MULTI_AIRPORT_CITIES: Google handles metro city origins (LON, PAR, NYC)
+        # natively, while expanding both sides would multiply /search and /explore queries by up to 7x.
         target_destinations = MULTI_AIRPORT_CITIES.get(destination.upper(), [destination])
         t_start = time.perf_counter()
 

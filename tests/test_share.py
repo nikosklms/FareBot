@@ -43,7 +43,8 @@ def test_payloads_round_trip_and_fit_telegrams_limits():
 def test_broken_payloads_are_refused():
     good = share_payload(tracker())
     for bad in ["", "t", "x-ATH", good + "-1", good.replace("ATH", "A1H"), good.replace("-12", "-1"),
-                share_payload(tracker(max_budget=0)), share_payload(digest()).replace("latin_america", "mars")]:
+                share_payload(tracker(max_budget=0)), share_payload(tracker(destination_code="ATH")),
+                share_payload(digest()).replace("latin_america", "mars")]:
         assert parse_payload(bad) is None, bad
 
 
