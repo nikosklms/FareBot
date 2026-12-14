@@ -18,7 +18,7 @@ from bot.wizard import (
 )
 from daemon.scheduler import schedule_digest
 from database.models import WEEKDAYS, Digest
-from services.airports_data import REGION_LABELS, region_display_name
+from services.airports_data import REGION_LABELS, find_region, region_display_name
 from utils.date_parser import describe_window
 
 ORIGIN, REGION, SORT, BUDGET, WINDOW, FLIGHT_TYPE, DAY, TIME, LIMIT = range(9)
@@ -54,14 +54,14 @@ async def start(update: Update, context: Context) -> int:
 
 async def _shortcut(update: Update, context: Context, args: list[str]) -> None:
     """ORIGIN REGION [DAYS] [BUDGET] [Day@HH:MM] [RESULTS] [direct]"""
-    region = args[1].lower() if len(args) > 1 else ""
+    region = find_region(args[1]) if len(args) > 1 else None
     direct_only = any(a.lower() in DIRECT_WORDS for a in args[2:])
     rest = [a for a in args[2:] if a.lower() not in DIRECT_WORDS]
     schedule = next((a for a in rest if "@" in a), "Sunday@15:00")
     numbers = [a for a in rest if "@" not in a]
     day, _, clock = schedule.partition("@")
     day, clock = parse_weekday(day), parse_clock(clock)
-    if (region not in REGION_LABELS or not day or not clock or len(numbers) > 3
+    if (not region or not day or not clock or len(numbers) > 3
             or not all(n.replace(".", "", 1).isdecimal() for n in numbers)):
         await update.message.reply_text(USAGE)
         return

@@ -79,3 +79,9 @@ async def test_duplicate_digest_is_refused(bot):
     await bot.send("/digest ATH europe 30 80 Monday@09:00")
     assert "Weekly digest scheduled" in bot.telegram.last_text  # a different budget is a different digest
     assert len(await bot.services.db.list_digests(USER_ID)) == 2
+
+
+async def test_shortcut_accepts_region_aliases(bot):
+    await bot.send("/digest ATH usa 14")
+    digest = await only_digest(bot)
+    assert (digest.region, digest.days_ahead) == ("north_america", 14)

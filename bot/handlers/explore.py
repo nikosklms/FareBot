@@ -26,7 +26,7 @@ from bot.wizard import (
     respond, run_in_background, start_draft, timeframe_keyboard, timeframe_step, wizard_conversation,
 )
 from providers.slots import search_job
-from services.airports_data import REGION_LABELS, region_display_name
+from services.airports_data import REGION_LABELS, find_region, region_display_name
 from services.explore_engine import find_deals, rank_deals
 from utils.date_parser import days_ahead_window, describe_window
 
@@ -53,10 +53,10 @@ async def start(update: Update, context: Context) -> int:
 
 async def _shortcut(update: Update, context: Context, args: list[str]) -> None:
     """ORIGIN REGION [DAYS] [BUDGET] [RESULTS] [direct]"""
-    region = args[1].lower() if len(args) > 1 else ""
+    region = find_region(args[1]) if len(args) > 1 else None
     direct_only = any(a.lower() in DIRECT_WORDS for a in args[2:])
     numbers = [a for a in args[2:] if a.lower() not in DIRECT_WORDS]
-    if region not in REGION_LABELS or len(numbers) > 3 or not all(n.replace(".", "", 1).isdecimal() for n in numbers):
+    if not region or len(numbers) > 3 or not all(n.replace(".", "", 1).isdecimal() for n in numbers):
         await update.message.reply_text(USAGE)
         return
     origin = get_services(context).resolver.best_guess(args[0])

@@ -123,3 +123,10 @@ async def test_explore_reports_failed_searches(bot, provider):
     await bot.send("/explore ATH europe 1")
     await bot.finish_background_task()
     assert "ATH ✈️ FCO" in bot.telegram.last_text and "3 of 36 searches failed" in bot.telegram.last_text
+
+
+async def test_shortcut_accepts_region_aliases(bot, provider):
+    await bot.send("/explore ATH usa 1")
+    await bot.finish_background_task()
+    assert "North America" in bot.telegram.last_text
+    assert any(dest == "JFK" for _, dest, _, _ in provider.queries)
