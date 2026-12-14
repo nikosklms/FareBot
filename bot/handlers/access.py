@@ -8,12 +8,13 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
 
-from bot.auth import admin_id, button_name, decision_buttons, describe_user
+from bot.auth import admin_id, button_name, decision_buttons, describe_user, is_allowed
 from bot.keyboards import button
 from bot.services import get_services
 from config import get_allowed_users
+from daemon.scheduler import unschedule_digest, unschedule_tracker
 from database.db import Database
-from database.models import APPROVED, DENIED, PENDING
+from database.models import ACTIVE, APPROVED, DENIED, PAUSED, PENDING
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,8 @@ async def decision_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 await db.set_user_status(user_id, new_status)
             else:
                 await db.delete_user(user_id)
+            if new_status != APPROVED and not await is_allowed(db, user_id):
+                await _pause_user_jobs(db, context.job_queue, user_id)
             await _tell(context, user_id, TELL_USER[new_status])
         if where == "r":
             await query.edit_message_text(
@@ -86,6 +89,18 @@ async def decision_pressed(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             return
     text, markup = await users_view(db)
     await query.edit_message_text(text, reply_markup=markup)
+
+
+async def _pause_user_jobs(db: Database, job_queue, user_id: int) -> None:
+    """Pause and unschedule a removed user's active trackers and digests right away."""
+    for tracker in await db.list_trackers(user_id):
+        if tracker.status == ACTIVE:
+            await db.set_tracker_status(tracker.id, PAUSED)
+        unschedule_tracker(job_queue, tracker.id)
+    for digest in await db.list_digests(user_id):
+        if digest.status == ACTIVE:
+            await db.set_digest_status(digest.id, PAUSED)
+        unschedule_digest(job_queue, digest.id)
 
 
 async def _tell(context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str) -> None:

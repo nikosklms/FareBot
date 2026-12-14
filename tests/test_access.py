@@ -93,14 +93,23 @@ async def test_a_second_tap_on_an_old_request_changes_nothing(bot):
 
 
 async def test_approved_users_trackers_run_and_removed_ones_pause(bot, provider):
+    from datetime import timezone
+    from daemon.scheduler import schedule_digest, schedule_tracker
+
     await request(bot)
     await bot.press(f"acc:ok:{MARIA}:r")
     tracker = await bot.services.db.create_tracker(MARIA, "ATH", "LON", future(10), 100.0)
+    digest = await bot.services.db.create_digest(MARIA, "ATH", "europe", days_ahead=7)
+    schedule_tracker(bot.app.job_queue, tracker)
+    schedule_digest(bot.app.job_queue, digest, timezone.utc)
     assert await check_tracker(bot.services, bot.app.bot, tracker.id) is True
 
     await bot.press(f"acc:rm:{MARIA}:l")
-    assert await check_tracker(bot.services, bot.app.bot, tracker.id) is False
     assert (await bot.services.db.get_tracker(tracker.id)).status == PAUSED
+    assert (await bot.services.db.get_digest(digest.id)).status == PAUSED
+    assert bot.jobs("tracker_job_") == []
+    assert bot.jobs("digest_job_") == []
+    assert await check_tracker(bot.services, bot.app.bot, tracker.id) is False
 
 
 async def test_an_old_request_stays_put_after_the_user_was_removed(bot):
