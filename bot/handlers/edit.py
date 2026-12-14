@@ -174,8 +174,11 @@ async def save(update: Update, context: Context, **changes: Any) -> int:
             notes.append("It was paused, so I've resumed it." if await set_active(services, context, kind, item, True, actor)
                          else await limit_reached(services.db, item.user_id))
         elif "departure_date" in changes and item.status == EXPIRED and not is_past(item.last_departure_date):
-            notes.append("The new dates are in the future, so it's active again."
-                         if await set_active(services, context, kind, item, True, actor) else await limit_reached(services.db, item.user_id))
+            if await set_active(services, context, kind, item, True, actor):
+                notes.append("The new dates are in the future, so it's active again.")
+            else:
+                await set_active(services, context, kind, item, False, actor)
+                notes.append(await limit_reached(services.db, item.user_id))
         elif item.status == ACTIVE:
             schedule_tracker(context.job_queue, item)
     else:
@@ -184,8 +187,11 @@ async def save(update: Update, context: Context, **changes: Any) -> int:
             services.digest_runs.pop(item.id, None)  # it may be due again today at the new time
         window_changed = {"days_ahead", "departure_date"} & set(changes)
         if window_changed and item.status == EXPIRED:
-            notes.append("It's active again with the new departures."
-                         if await set_active(services, context, kind, item, True, actor) else await limit_reached(services.db, item.user_id))
+            if await set_active(services, context, kind, item, True, actor):
+                notes.append("It's active again with the new departures.")
+            else:
+                await set_active(services, context, kind, item, False, actor)
+                notes.append(await limit_reached(services.db, item.user_id))
         elif item.status == ACTIVE:
             schedule_digest(context.job_queue, item, services.timezone)
 

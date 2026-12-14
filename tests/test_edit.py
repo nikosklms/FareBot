@@ -231,3 +231,29 @@ async def test_a_digest_moved_to_later_the_same_day_still_runs(bot):
     await bot.press("edit:field:time")
     await bot.send("21:00")
     assert digest.id not in bot.services.digest_runs
+
+
+async def test_editing_expired_item_at_active_limit_leaves_it_paused_and_resumable(bot):
+    db = bot.services.db
+    await db.request_access(OTHER_USER, None, "Member")
+    await db.set_user_status(OTHER_USER, APPROVED)
+    await db.set_limit(OTHER_USER, "max_active", 1)
+    await db.create_tracker(OTHER_USER, "ATH", "LON", future(15), 100.0)  # fills the active limit
+    expired_tracker = await db.create_tracker(OTHER_USER, "ATH", "LON", "2020-01-01", 100.0)
+    await db.set_tracker_status(expired_tracker.id, EXPIRED)
+    expired_digest = await db.create_digest(OTHER_USER, "ATH", "europe", departure_date="2020-01-01")
+    await db.set_digest_status(expired_digest.id, EXPIRED)
+
+    await bot.press(f"dash:edit:t:{expired_tracker.id}", user_id=OTHER_USER)
+    await bot.press("edit:field:dates", user_id=OTHER_USER)
+    await bot.press("edit:date:preset:next_7_days", user_id=OTHER_USER)
+    assert (await db.get_tracker(expired_tracker.id)).status == PAUSED
+    await bot.press("edit:done", user_id=OTHER_USER)
+    assert bot.telegram.button_data("Resume") == f"dash:resume:t:{expired_tracker.id}"
+
+    await bot.press(f"dash:edit:d:{expired_digest.id}", user_id=OTHER_USER)
+    await bot.press("edit:field:window", user_id=OTHER_USER)
+    await bot.press("edit:when:days:30", user_id=OTHER_USER)
+    assert (await db.get_digest(expired_digest.id)).status == PAUSED
+    await bot.press("edit:done", user_id=OTHER_USER)
+    assert bot.telegram.button_data("Resume") == f"dash:resume:d:{expired_digest.id}"
