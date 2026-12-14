@@ -238,7 +238,7 @@ async def check_tracker(services: Services, bot: Bot, tracker_id: int) -> bool:
     route = f"<b>{tracker.origin_code} ✈️ {tracker.destination_code}</b>"
     dates = describe_window(tracker.departure_date, tracker.departure_date_end)
 
-    if is_past(tracker.last_departure_date):
+    if is_past(tracker.last_departure_date, today_local(services.timezone)):
         await db.set_tracker_status(tracker.id, EXPIRED)
         await _notify(services, bot, tracker, f"ℹ️ Your tracker for {route} on <b>{dates}</b> expired: the departure date has passed.")
         return False
@@ -249,7 +249,7 @@ async def check_tracker(services: Services, bot: Bot, tracker_id: int) -> bool:
             if tracker.departure_date_end:
                 offers = await services.provider.search_flights_range(
                     origin=tracker.origin_code, destination=tracker.destination_code,
-                    start_date=max(tracker.departure_date, today_local().isoformat()),  # days already gone are skipped
+                    start_date=max(tracker.departure_date, today_local(services.timezone).isoformat()),  # days already gone are skipped
                     end_date=tracker.departure_date_end, direct_only=tracker.direct_only,
                 )
             else:
@@ -348,16 +348,16 @@ async def digest_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     data = context.job.data
     if isinstance(data, DigestRetry):
         digest_id, attempt, deadline, prepared = data.digest_id, data.attempt, data.deadline, data.prepared
-        if now_local() > deadline:
+        if now_local(services.timezone) > deadline:
             logger.info("[DIGEST] #%d retry window expired (attempt %d); skipping until next week", digest_id, attempt)
             return
     else:
         digest_id, attempt, prepared = data, 0, None
-        today = today_local()
+        today = today_local(services.timezone)
         if services.digest_runs.get(digest_id) == today:
             return  # the clocks went back, so tonight this delivery time came round twice
         services.digest_runs[digest_id] = today
-        deadline = now_local() + DIGEST_RETRY_WINDOW
+        deadline = now_local(services.timezone) + DIGEST_RETRY_WINDOW
 
     try:
         result = await _attempt_digest(services, context.bot, digest_id, context.user_data,
@@ -377,7 +377,7 @@ async def digest_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     if result.needs_retry:
         next_attempt = attempt + 1
         if (next_attempt <= DIGEST_RETRIES
-                and now_local() + timedelta(seconds=DIGEST_RETRY_SECONDS) <= deadline
+                and now_local(services.timezone) + timedelta(seconds=DIGEST_RETRY_SECONDS) <= deadline
                 and job_queue):
             _remove_jobs(job_queue, digest_retry_name(digest_id))
             logger.info("[DIGEST] #%d retrying in %d minutes (retry %d of %d)",
@@ -417,13 +417,14 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
 
     region = region_display_name(digest.region)
     title = f"🗞️ <b>Weekly Flight Digest: {digest.origin_code} → {region}</b>" + (" · direct only" if digest.direct_only else "")
-    start, end = digest.window(today_local())
-    if is_past(end or start):
+    today = today_local(services.timezone)
+    start, end = digest.window(today)
+    if is_past(end or start, today):
         await services.db.set_digest_status(digest.id, EXPIRED)
         await _send(bot, digest.user_id, f"{title}\n\nℹ️ The travel dates for this digest have passed, so it has been stopped.")
         return DigestAttemptResult(keep_scheduled=False)
-    if is_past(start):
-        start = today_local().isoformat()
+    if is_past(start, today):
+        start = today.isoformat()
 
     status: Optional[Message] = None
     if prepared is None:
@@ -528,7 +529,7 @@ async def _edit(message: Optional[Message], text: str,
 
 async def cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     services = get_services(context)
-    result = await services.db.purge_stale(today_local())
+    result = await services.db.purge_stale(today_local(services.timezone))
     for tracker in result.expired_trackers:
         unschedule_tracker(context.job_queue, tracker.id)
         dates = describe_window(tracker.departure_date, tracker.departure_date_end)

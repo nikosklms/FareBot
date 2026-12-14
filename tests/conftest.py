@@ -19,6 +19,11 @@ def allowed_users(monkeypatch):
         monkeypatch.setattr(f"{module}.get_allowed_users", lambda: [USER_ID])
 
 
+@pytest.fixture(autouse=True)
+def utc_timezone(monkeypatch):
+    monkeypatch.setattr("utils.date_parser._bot_timezone", lambda: timezone.utc)
+
+
 @pytest.fixture
 async def db(tmp_path):
     database = Database(str(tmp_path / "test.db"))

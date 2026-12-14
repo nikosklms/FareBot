@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from functools import lru_cache
 from typing import Optional
 
@@ -19,14 +19,14 @@ def _bot_timezone():
     return get_timezone()
 
 
-def now_local() -> datetime:
-    """Now in the bot's timezone (TIMEZONE, else the server's)."""
-    return datetime.now(_bot_timezone())
+def now_local(tz: Optional[tzinfo] = None) -> datetime:
+    """Now in the given timezone, or the bot's configured timezone (TIMEZONE, else the server's)."""
+    return datetime.now(tz or _bot_timezone())
 
 
-def today_local() -> date:
-    """Today in the bot's timezone (TIMEZONE, else the server's), the same one digest times use."""
-    return datetime.now(_bot_timezone()).date()
+def today_local(tz: Optional[tzinfo] = None) -> date:
+    """Today in the given timezone, or the bot's configured timezone (TIMEZONE, else the server's)."""
+    return datetime.now(tz or _bot_timezone()).date()
 
 
 def parse_typed_date(text: str) -> date:
