@@ -159,6 +159,7 @@ class Database:
             async with conn.execute("PRAGMA user_version") as cur:
                 version = (await cur.fetchone())[0]
             if version >= SCHEMA_VERSION:
+                await conn.execute("PRAGMA journal_mode = WAL")
                 return
             await _backup_before_migrating(conn, f"{self.path}.v{version}.bak")
             # v1 rebuilds tables that reference each other; foreign keys can only be turned off
@@ -187,6 +188,7 @@ class Database:
             except BaseException:
                 await conn.execute("ROLLBACK")
                 raise
+            await conn.execute("PRAGMA journal_mode = WAL")
             logger.info("Database migrated to schema version %d", SCHEMA_VERSION)
 
     # ------------------------------------------------------------------
