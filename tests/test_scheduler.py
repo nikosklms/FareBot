@@ -503,3 +503,200 @@ async def test_wall_clock_watcher_wakes_scheduler_after_sleep_jump(monkeypatch):
         pass
 
     assert scheduler.wakeup.call_count == 1
+
+
+def digest_context(bot, data, user_data=None):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        application=bot.app,
+        bot=bot.app.bot,
+        bot_data=bot.app.bot_data,
+        job_queue=bot.app.job_queue,
+        user_data=bot.user_data if user_data is None else user_data,
+        job=SimpleNamespace(data=data, removed=False, schedule_removal=lambda: None),
+    )
+
+
+async def test_digest_outage_skips_google_and_schedules_retry(bot, provider, monkeypatch):
+    from daemon.scheduler import DigestRetry, digest_job, digest_retry_name
+
+    monkeypatch.setattr("bot.delivery.NETWORK_RETRY_SECONDS", 0)
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+    bot.telegram.sending_fails = True
+
+    await digest_job(digest_context(bot, digest.id))
+    assert provider.queries == []
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    assert isinstance(retry_job.data, DigestRetry)
+    assert retry_job.data.digest_id == digest.id and retry_job.data.attempt == 1 and retry_job.data.prepared is None
+
+
+async def test_digest_recovers_from_stale_keepalive_without_scheduling_retry(bot, provider, monkeypatch):
+    import json
+    from daemon.scheduler import digest_job, digest_retry_name
+
+    monkeypatch.setattr("bot.delivery.NETWORK_RETRY_SECONDS", 0)
+    provider.offers = offers_at(40.0, typical_min=90.0, typical_max=110.0)
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+
+    original = bot.telegram.do_request
+    failed_once = False
+
+    async def fail_first_send(url, method, request_data=None, *args, **kwargs):
+        nonlocal failed_once
+        if url.rsplit("/", 1)[1] == "sendMessage" and not failed_once:
+            failed_once = True
+            return 502, json.dumps({"ok": False, "error_code": 502, "description": "Bad Gateway"}).encode()
+        return await original(url, method, request_data, *args, **kwargs)
+
+    monkeypatch.setattr(bot.telegram, "do_request", fail_first_send)
+
+    await digest_job(digest_context(bot, digest.id))
+    assert "Weekly Flight Digest: ATH → Oceania" in bot.telegram.last_text
+    assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
+
+
+async def test_digest_retries_when_majority_of_queries_fail_and_delivers_when_half_or_fewer_fail(bot, provider):
+    from daemon.scheduler import digest_job, digest_retry_name
+    from providers.base import FlightSearchError
+
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+    # Oceania has 6 airports, 1 day = 6 queries. Fail 4 of 6 (>50%) -> retry & delete progress bar.
+    fail_count = 0
+
+    async def mostly_failing(origin, destination, departure_date, *args, **kwargs):
+        nonlocal fail_count
+        fail_count += 1
+        if fail_count <= 4:
+            raise FlightSearchError("offline")
+        return [FlightOffer(origin, destination, departure_date, price=45.0, airline="Air")]
+
+    provider.search_flights = mostly_failing
+    await digest_job(digest_context(bot, digest.id))
+    assert len(bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))) == 1
+    assert len(bot.telegram.calls_to("deleteMessage")) == 1
+
+    # Now fail 3 of 6 (<=50%) on retry -> delivers immediately with note and schedules no further retry.
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    retry_job.schedule_removal()
+    fail_count = 0
+
+    async def half_failing(origin, destination, departure_date, *args, **kwargs):
+        nonlocal fail_count
+        fail_count += 1
+        if fail_count <= 3:
+            raise FlightSearchError("timeout")
+        return [FlightOffer(origin, destination, departure_date, price=45.0, airline="Air")]
+
+    provider.search_flights = half_failing
+    await digest_job(digest_context(bot, retry_job.data))
+    assert "Weekly Flight Digest: ATH → Oceania" in bot.telegram.last_text
+    assert "3 of 6 searches failed" in bot.telegram.last_text
+
+
+async def test_digest_final_retry_delivers_partial_or_unreachable_without_retrying_again(bot, provider):
+    from datetime import timedelta
+    from daemon.scheduler import DIGEST_RETRIES, DigestRetry, digest_job, digest_retry_name
+    from providers.base import FlightSearchError
+    from utils.date_parser import now_local
+
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+    provider.search_flights = failing
+    final_retry = DigestRetry(digest.id, DIGEST_RETRIES, now_local() + timedelta(minutes=30))
+
+    await digest_job(digest_context(bot, final_retry))
+    assert "couldn't reach Google Flights" in bot.telegram.last_text
+    assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
+
+    # On the final retry with >50% failures but some deals found, deliver the partial deals.
+    fail_count = 0
+
+    async def mostly_failing(origin, destination, departure_date, *args, **kwargs):
+        nonlocal fail_count
+        fail_count += 1
+        if fail_count <= 5:
+            raise FlightSearchError("offline")
+        return [FlightOffer(origin, destination, departure_date, price=45.0, airline="Air")]
+
+    provider.search_flights = mostly_failing
+    await digest_job(digest_context(bot, final_retry))
+    assert "5 of 6 searches failed" in bot.telegram.last_text
+    assert "€45.00" in bot.telegram.last_text
+    assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
+
+
+async def test_digest_caches_prepared_report_when_final_delivery_fails(bot, provider, monkeypatch):
+    from daemon.scheduler import digest_job, digest_retry_name
+
+    monkeypatch.setattr("bot.delivery.NETWORK_RETRY_SECONDS", 0)
+    provider.offers = offers_at(40.0, typical_min=90.0, typical_max=110.0)
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1, max_results=2)
+
+    original = bot.telegram.do_request
+    send_count = 0
+
+    async def fail_after_progress(url, method, request_data=None, *args, **kwargs):
+        nonlocal send_count
+        if url.rsplit("/", 1)[1] == "sendMessage":
+            send_count += 1
+            if send_count > 1:
+                bot.telegram.sending_fails = True
+        return await original(url, method, request_data, *args, **kwargs)
+
+    monkeypatch.setattr(bot.telegram, "do_request", fail_after_progress)
+    await digest_job(digest_context(bot, digest.id))
+    queries_after_first_attempt = len(provider.queries)
+    assert queries_after_first_attempt > 0
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    assert retry_job.data.prepared is not None
+
+    # Restore Telegram and run the retry: 0 extra Google queries, collapsible track buttons work.
+    monkeypatch.setattr(bot.telegram, "do_request", original)
+    bot.telegram.sending_fails = False
+    await digest_job(digest_context(bot, retry_job.data))
+    assert len(provider.queries) == queries_after_first_attempt
+    assert "Weekly Flight Digest: ATH → Oceania" in bot.telegram.last_text
+    assert bot.telegram.last_buttons() == [("🔔 Track a deal", "deals:show")]
+    await bot.press("deals:show", message_id=bot.telegram.last_message_id)
+    assert bot.telegram.button_data("Track #1").startswith("trk:add:ATH:")
+
+
+async def test_digest_retry_drops_quietly_after_sleep_deadline(bot, provider):
+    from datetime import timedelta
+    from daemon.scheduler import DigestRetry, digest_job, digest_retry_name
+    from utils.date_parser import now_local
+
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+    expired_retry = DigestRetry(digest.id, 1, now_local() - timedelta(minutes=1))
+
+    await digest_job(digest_context(bot, expired_retry))
+    assert provider.queries == []
+    assert bot.telegram.calls_to("sendMessage") == []
+    assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
+
+
+async def test_unschedule_digest_removes_pending_retry_and_retry_removes_weekly_if_blocked(bot, provider, monkeypatch):
+    from daemon.scheduler import digest_job, digest_job_name, digest_retry_name, unschedule_digest
+
+    monkeypatch.setattr("bot.delivery.NETWORK_RETRY_SECONDS", 0)
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+    schedule_digest(bot.app.job_queue, digest, timezone.utc)
+    bot.telegram.sending_fails = True
+    await digest_job(digest_context(bot, digest.id))
+    assert len(bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))) == 1
+
+    # Unscheduling removes both weekly and retry jobs.
+    unschedule_digest(bot.app.job_queue, digest.id)
+    assert bot.app.job_queue.get_jobs_by_name(digest_job_name(digest.id)) == ()
+    assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
+
+    # If the user blocks the bot before a retry fires, the retry removes the weekly job too.
+    bot.services.digest_runs.clear()
+    schedule_digest(bot.app.job_queue, digest, timezone.utc)
+    await digest_job(digest_context(bot, digest.id))
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    bot.telegram.sending_fails = False
+    bot.telegram.blocked_chats.add(USER_ID)
+    await digest_job(digest_context(bot, retry_job.data))
+    assert (await bot.services.db.get_digest(digest.id)).status == PAUSED
+    assert bot.app.job_queue.get_jobs_by_name(digest_job_name(digest.id)) == ()
