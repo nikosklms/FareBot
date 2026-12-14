@@ -1,9 +1,11 @@
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.parse
 from collections import deque
+from functools import lru_cache
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from datetime import date, timedelta
 from typing import Any, Awaitable, Callable, List, Optional
@@ -53,6 +55,7 @@ BROWSER_HEADERS = {
 }
 RATE_LIMIT_STATUSES = (429, 403, 503)
 CAPTCHA_MARKERS = ("unusual traffic", "sorry/index", '<div id="recaptcha"', "title>429")
+CAPTCHA_PATTERN = re.compile("|".join(re.escape(marker) for marker in CAPTCHA_MARKERS), re.IGNORECASE)
 
 
 class GoogleFlightsClient:
@@ -109,6 +112,7 @@ class GoogleFlightsClient:
             self._client = None
 
 
+@lru_cache(maxsize=4096)
 def build_google_flights_url(
     origin: str,
     destination: str,
@@ -160,8 +164,7 @@ def parse_google_flights_payload_generic(
 
     A page without readable flight data counts as no flights, or raises PageFormatError when strict.
     """
-    html_lower = html.lower()
-    if any(marker in html_lower for marker in CAPTCHA_MARKERS):
+    if CAPTCHA_PATTERN.search(html):
         raise GoogleRateLimitException("Google served a CAPTCHA / rate-limit page")
 
     offers: List[FlightOffer] = []
