@@ -86,8 +86,9 @@ def offers_block(offers: list[FlightOffer], show_date: bool, direct_only: bool =
     return "\n".join(offer_line(o, i, show_date, direct_only, searched) for i, o in enumerate(offers))
 
 
-def deal_entry(deal: Deal, index: int, show_discount: bool) -> str:
-    url = build_google_flights_url(deal.origin, deal.arrival or deal.destination, deal.departure_date)
+def deal_entry(deal: Deal, index: int, show_discount: bool, direct_only: bool = False) -> str:
+    url = build_google_flights_url(deal.origin, deal.arrival or deal.destination, deal.departure_date,
+                                   direct_only=direct_only)
     stops = "🟢 Direct" if deal.is_direct else "🟡 Connecting"
     return (
         f"{index}. <b>{deal.origin} ✈️ {deal.destination}</b> ({escape(deal.destination_name)})"
@@ -106,7 +107,7 @@ def numbered_deals(sections: list[DealSection]) -> list[tuple[int, Deal]]:
     return numbered
 
 
-def deal_report(title: str, sections: list[DealSection]) -> str:
+def deal_report(title: str, sections: list[DealSection], direct_only: bool = False) -> str:
     lines = [title]
     numbers = iter(numbered_deals(sections))
     for section in sections:
@@ -114,7 +115,8 @@ def deal_report(title: str, sections: list[DealSection]) -> str:
         lines.append(SECTION_TITLES[section.sort_mode])
         for _deal in section.deals:
             index, deal = next(numbers)
-            lines.append(deal_entry(deal, index, show_discount=section.sort_mode == "discount"))
+            lines.append(deal_entry(deal, index, show_discount=section.sort_mode == "discount",
+                                    direct_only=direct_only))
             lines.append("")
     return "\n".join(lines).rstrip()
 

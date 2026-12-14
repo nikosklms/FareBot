@@ -224,7 +224,7 @@ async def _explore_and_report(services: Services, user_data: dict, status: Messa
                                              + (f"\n\n{note}" if note else "")])
         return
 
-    chunks = split_message(deal_report(headline, sections) + (f"\n\n{note}" if note else ""))
+    chunks = split_message(deal_report(headline, sections, direct_only=direct_only) + (f"\n\n{note}" if note else ""))
     message = await deliver(bot, chat_id, status, chunks, COLLAPSED)
     if message:
         remember_deal_buttons(user_data, message.message_id, sections, direct_only)

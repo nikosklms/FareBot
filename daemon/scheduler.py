@@ -472,7 +472,7 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
                         "You can change the budget in /mytracks." + (f"\n\n{note}" if note else ""))
             prepared = PreparedDigest(chunks=[text], sections=[], direct_only=digest.direct_only)
         else:
-            report = deal_report(f"{title}\n📅 {when}", sections) + (f"\n\n{note}" if note else "")
+            report = deal_report(f"{title}\n📅 {when}", sections, direct_only=digest.direct_only) + (f"\n\n{note}" if note else "")
             prepared = PreparedDigest(chunks=split_message(report), sections=sections, direct_only=digest.direct_only)
 
     track_markup = COLLAPSED if (user_data is not None and prepared.sections) else None

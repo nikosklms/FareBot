@@ -118,3 +118,16 @@ def test_progress_finish_time_uses_the_bot_timezone(monkeypatch):
     monkeypatch.setattr(dates, "_bot_timezone", lambda: timezone.utc)
     monkeypatch.setattr("bot.formatting.now_local", lambda: datetime(2026, 11, 1, 22, 50, tzinfo=timezone.utc))
     assert "done around <b>23:00</b>" in progress_text("t", "d", 0, 10, 600)
+
+
+def test_deal_report_forwards_direct_only_to_google_flights_links():
+    from html import escape
+    from providers.fast_flights import build_google_flights_url
+    deal = Deal("ATH", "FCO", "Rome", "Italy", "2027-01-05", 40.0, "ITA", True, 100.0, 60.0)
+    direct_url = escape(build_google_flights_url("ATH", "FCO", "2027-01-05", direct_only=True), quote=True)
+    any_url = escape(build_google_flights_url("ATH", "FCO", "2027-01-05", direct_only=False), quote=True)
+    assert direct_url != any_url
+    report_direct = deal_report("<b>Title</b>", [DealSection("price", [deal])], direct_only=True)
+    report_any = deal_report("<b>Title</b>", [DealSection("price", [deal])], direct_only=False)
+    assert direct_url in report_direct and any_url not in report_direct
+    assert any_url in report_any and direct_url not in report_any
