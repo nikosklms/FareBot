@@ -16,7 +16,7 @@ from bot.handlers import ADMIN_COMMANDS, BOT_COMMANDS, register_handlers
 from bot.lifecycle import install_stop_signals
 from bot.services import SERVICES_KEY, Services
 from config import DB_PATH, TELEGRAM_BOT_TOKEN, check_config, get_timezone
-from daemon.scheduler import register_jobs
+from daemon.scheduler import register_jobs, stop_wall_clock_watcher
 from database.db import Database
 from providers.fast_flights import FastFlightsProvider
 from services.resolver import LocationResolver
@@ -58,6 +58,7 @@ async def on_startup(app: Application) -> None:
 
 
 async def on_shutdown(app: Application) -> None:
+    await stop_wall_clock_watcher(app)
     await app.bot_data[SERVICES_KEY].provider.close()
 
 

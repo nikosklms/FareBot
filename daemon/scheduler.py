@@ -1,7 +1,9 @@
 """Background jobs: tracker price checks, weekly digests, nightly cleanup and a daily health check."""
 import asyncio
+import contextlib
 import html
 import logging
+import time as time_module
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Optional
 
@@ -42,6 +44,9 @@ HEALTH_RECHECK_SECONDS = 5 * 60
 HEALTH_RETRIES = 3
 HEALTH_RETRY_SECONDS = 60 * 60
 HEALTH_STATE_KEY = "health_problem"
+WALL_CLOCK_CHECK_SECONDS = 30.0
+WALL_CLOCK_JUMP_SECONDS = 5.0
+WALL_CLOCK_TASK_KEY = "wall_clock_task"
 
 
 def tracker_job_name(tracker_id: int) -> str:
@@ -124,7 +129,47 @@ async def register_jobs(application: Application) -> None:
                                     name="daily_health_check")
     if await services.db.get_state(HEALTH_STATE_KEY):
         application.job_queue.run_once(health_job, when=HEALTH_RECHECK_SECONDS, name="health_recheck")
+    start_wall_clock_watcher(application)
     logger.info("Scheduled %d trackers and %d digests", len(trackers), len(digests))
+
+
+async def watch_wall_clock(application: Application, *, wall_clock=time_module.time,
+                           mono_clock=time_module.monotonic) -> None:
+    """Wake APScheduler after OS suspend or clock jumps.
+
+    asyncio.call_later tracks CLOCK_MONOTONIC, which freezes during Linux PM: suspend;
+    nudging wakeup() recomputes timers against the current wall clock.
+    """
+    last_wall = wall_clock()
+    last_mono = mono_clock()
+    while True:
+        await asyncio.sleep(WALL_CLOCK_CHECK_SECONDS)
+        now_wall = wall_clock()
+        now_mono = mono_clock()
+        jump = (now_wall - last_wall) - (now_mono - last_mono)
+        last_wall, last_mono = now_wall, now_mono
+        if abs(jump) > WALL_CLOCK_JUMP_SECONDS:
+            job_queue = application.job_queue
+            if job_queue and job_queue.scheduler.running:
+                logger.info("System clock jumped by %.1fs (host woke from sleep); waking scheduler", jump)
+                job_queue.scheduler.wakeup()
+
+
+def start_wall_clock_watcher(application: Application) -> asyncio.Task:
+    existing = application.bot_data.get(WALL_CLOCK_TASK_KEY)
+    if existing and not existing.done():
+        return existing
+    task = asyncio.create_task(watch_wall_clock(application), name="wall_clock_watcher")
+    application.bot_data[WALL_CLOCK_TASK_KEY] = task
+    return task
+
+
+async def stop_wall_clock_watcher(application: Application) -> None:
+    task = application.bot_data.pop(WALL_CLOCK_TASK_KEY, None)
+    if task and not task.done():
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 # ----------------------------------------------------------------------

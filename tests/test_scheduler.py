@@ -471,3 +471,35 @@ async def test_the_all_clear_is_sent_again_if_it_could_not_be_delivered(bot, pro
     await check_health(bot.services, bot.app.bot)
     assert "Health check passed" in bot.telegram.last_text
     assert await bot.services.db.get_state("health_problem") is None
+
+
+async def test_wall_clock_watcher_wakes_scheduler_after_sleep_jump(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from daemon.scheduler import watch_wall_clock
+
+    # Tick 0 (init): wall=1000, mono=100
+    # Tick 1 (normal 30s): wall=1030, mono=130 -> jump=0 (no wakeup)
+    # Tick 2 (host slept 3600s): wall=4660, mono=160 -> jump=3600 (wakeup!)
+    walls = iter([1000.0, 1030.0, 4660.0])
+    monos = iter([100.0, 130.0, 160.0])
+    ticks = 0
+
+    async def fake_sleep(_seconds):
+        nonlocal ticks
+        ticks += 1
+        if ticks > 2:
+            raise asyncio.CancelledError
+
+    scheduler = MagicMock(running=True)
+    app = SimpleNamespace(job_queue=SimpleNamespace(scheduler=scheduler))
+
+    monkeypatch.setattr("daemon.scheduler.asyncio.sleep", fake_sleep)
+
+    try:
+        await watch_wall_clock(app, wall_clock=lambda: next(walls), mono_clock=lambda: next(monos))
+    except asyncio.CancelledError:
+        pass
+
+    assert scheduler.wakeup.call_count == 1
