@@ -54,7 +54,8 @@ BROWSER_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 RATE_LIMIT_STATUSES = (429, 403, 503)
-CAPTCHA_MARKERS = ("unusual traffic", "sorry/index", '<div id="recaptcha"', "title>429")
+CHALLENGE_PATHS = ("/sgsync", "/sorry")
+CAPTCHA_MARKERS = ("unusual traffic", "sorry/index", '<div id="recaptcha"', "title>429", "sgsync-verification")
 CAPTCHA_PATTERN = re.compile("|".join(re.escape(marker) for marker in CAPTCHA_MARKERS), re.IGNORECASE)
 
 
@@ -103,6 +104,9 @@ class GoogleFlightsClient:
                            "Possible rate limiting.")
             raise GoogleRateLimitException(f"HTTP {response.status_code}")
         response.raise_for_status()
+        if any(response.url.path == p or response.url.path.startswith(f"{p}/") for p in CHALLENGE_PATHS):
+            logger.warning(f"[RATE_LIMIT] Google Flights redirected to verification page ({response.url.path})")
+            raise GoogleRateLimitException(f"Redirected to {response.url.path}")
         # CAPTCHA pages arrive as 200s; the parser spots them off the event loop (pages are ~2 MB).
         return response.text
 

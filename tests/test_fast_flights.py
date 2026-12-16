@@ -354,8 +354,31 @@ async def test_client_detects_rate_limiting_statuses():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page", ["<html>Our systems have detected unusual traffic</html>",
-                                  '<html><div id="recaptcha"></div></html>', "<html><title>429</title></html>"])
+@pytest.mark.parametrize("path", [
+    "/sgsync?url=https://www.google.com/travel/flights",
+    "/sorry/index?continue=x",
+])
+async def test_client_detects_verification_redirects(path):
+    from providers.fast_flights import GoogleRateLimitException
+
+    def handler(request):
+        if request.url.path == "/travel/flights":
+            return httpx.Response(302, headers={"location": f"https://www.google.com{path}"})
+        return httpx.Response(200, text="<html><body>Please verify</body></html>")
+
+    client = mock_client(handler)
+    with pytest.raises(GoogleRateLimitException):
+        await client.fetch_html(MagicMock(params=lambda: {"tfs": "x"}))
+    await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page", [
+    "<html>Our systems have detected unusual traffic</html>",
+    '<html><div id="recaptcha"></div></html>',
+    "<html><title>429</title></html>",
+    "<html><head><title>Verifying...</title><style>.vVcr7c{animation-name:sgsync-verification-message-fade-in}</style></head><body>Verifying your request...</body></html>",
+])
 async def test_a_captcha_page_pauses_requests(page):
     from providers.base import FlightSearchError
     provider, calls, time_ = paced_provider()
@@ -592,3 +615,19 @@ async def test_one_unreadable_page_is_enough_when_the_other_route_is_down():
     client = PagesClient("<html></html>", httpx.ConnectError("down"))
     problem = await FastFlightsProvider(client=client).check_health()
     assert problem == "LHR → JFK: the page has no script.ds:1 block, where the flight data used to be"
+
+
+async def test_sgsync_redirect_is_treated_as_blocked_by_health_and_search():
+    from providers.base import FlightSearchError
+
+    def handler(request):
+        if request.url.path == "/travel/flights":
+            return httpx.Response(302, headers={"location": "https://www.google.com/sgsync?url=x&sig=y"})
+        return httpx.Response(200, text="<html><body>Verifying your request...</body></html>")
+
+    provider = FastFlightsProvider(client=mock_client(handler), sleep=no_sleep)
+    with pytest.raises(FlightSearchError):
+        await provider.check_health()
+    with pytest.raises(FlightSearchError):
+        await provider.search_flights("LHR", "JFK", "2027-01-06")
+    await provider.close()
