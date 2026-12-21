@@ -7,7 +7,7 @@
 
 ---
 
-A Telegram bot that watches Google Flights for you. Search a route, track it until it drops under your budget, or scan a whole region for the best deals from your airport.
+A Telegram bot that watches flight prices for you (Google Flights by default, or Amadeus, Duffel, Kiwi, SerpApi, or SearchApi). Search a route, track it until it drops under your budget, or scan a whole region for the best deals from your airport.
 
 <p align="center">
   <img src="assets/price-alert.jpg" width="420" alt="A FareBot price drop alert on an iPhone lock screen: SKG to London, 2 to 15 November">
@@ -25,7 +25,7 @@ A Telegram bot that watches Google Flights for you. Search a route, track it unt
 - **`/digest`** runs an explore search every week and sends you the results at a time you pick.
 - **`/mytracks`** lists your trackers and digests. You can edit, pause, share or delete them.
 
-FareBot is meant to be self-hosted for yourself and a few friends. Anyone else who messages it sends you an access request, which you approve or deny with one tap. As the admin you also get `/users` to manage people and `/stats` for usage; by default everyone else can have 3 active trackers and digests and search up to 180 days at a time (see [Admin tools](#admin-tools)). It doesn't need an API key: it reads the same data the Google Flights website shows, using [fast-flights](https://github.com/AWeirdDev/flights).
+FareBot is meant to be self-hosted for yourself and a few friends. Anyone else who messages it sends you an access request, which you approve or deny with one tap. As the admin you also get `/users` to manage people and `/stats` for usage; by default everyone else can have 3 active trackers and digests and search up to 180 days at a time (see [Admin tools](#admin-tools)). It doesn't need an API key: it reads the same data the Google Flights website shows, using [fast-flights](https://github.com/AWeirdDev/flights) — or you can plug in an API key for Amadeus, Duffel, Kiwi, SerpApi, or SearchApi (see [Flight providers](#flight-providers)).
 
 ## Setup
 
