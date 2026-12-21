@@ -50,6 +50,22 @@ python main.py
 | `ALLOWED_USERS` | Comma-separated Telegram user IDs with access. The first one is the admin. Changes apply without a restart. |
 | `TIMEZONE` | Your [tz database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) name for digest times, e.g. `Europe/Athens`. Required with Docker. |
 | `FAREBOT_DB_PATH` | Optional. SQLite file, `farebot.db` by default. |
+| `FLIGHT_PROVIDER` | Optional. `google` by default; see [Flight providers](#flight-providers). |
+
+## Flight providers
+
+Google Flights (`google`, via `fast-flights`) is the default and needs no key. If Google's `/sgsync` verification checks get in the way, you can switch `FLIGHT_PROVIDER` in `.env` to a flight API instead:
+
+| `FLIGHT_PROVIDER` | Required `.env` variables | Notes |
+| --- | --- | --- |
+| `google` *(default)* | None | Direct Google Flights scraper (no API key). |
+| `amadeus` | `AMADEUS_CLIENT_ID`, `AMADEUS_CLIENT_SECRET` | Optional `AMADEUS_ENV=test` for the sandbox (`production` by default). |
+| `duffel` | `DUFFEL_API_KEY` | Duffel API v2. |
+| `kiwi` | `KIWI_API_KEY` | Kiwi Tequila v2. Searches a whole date range in one request; no typical-price baseline. |
+| `serpapi` | `SERPAPI_API_KEY` | Google Flights data with typical price ranges. |
+| `searchapi` | `SEARCHAPI_API_KEY` | Google Flights data with typical price ranges. |
+
+API providers reuse the same cache, slot scheduler and `Retry-After` backoff, and skip the daily health check so they never spend quota on it. They also leave metro city codes intact instead of fanning out per airport.
 
 ## Admin tools
 
@@ -82,7 +98,7 @@ Trackers and digests are scheduled jobs that are reloaded from SQLite on startup
 | `bot/formatting.py` | Message text. |
 | `daemon/scheduler.py` | Tracker checks, weekly digests and nightly cleanup. |
 | `database/` | SQLite access, models and migrations. |
-| `providers/` | Google Flights requests and parsing, the result cache and the request scheduler. |
+| `providers/` | Google Flights scraper, optional flight API providers, result cache and request scheduler. |
 | `services/` | Deal ranking, airport data, airport name search and progress estimates. |
 
 ## Caching

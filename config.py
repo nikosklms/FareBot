@@ -86,8 +86,18 @@ def get_allowed_users() -> list[int]:
     return [int(part) for part in entries if _is_user_id(part)]
 
 
+def get_flight_provider() -> str:
+    """Selected flight provider name from FLIGHT_PROVIDER (defaults to 'google')."""
+    raw = os.getenv("FLIGHT_PROVIDER", "").strip().lower()
+    return raw or "google"
+
+
 def check_config() -> None:
     if not TELEGRAM_BOT_TOKEN:
         logger.warning("TELEGRAM_BOT_TOKEN is not set. Add it to .env or the environment.")
     if not get_allowed_users():
         logger.warning("ALLOWED_USERS is empty: there's no admin to approve users, so nobody can use the bot.")
+    from providers.factory import provider_config_problem
+    problem = provider_config_problem(get_flight_provider())
+    if problem:
+        logger.warning(problem)

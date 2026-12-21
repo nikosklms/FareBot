@@ -15,10 +15,10 @@ from bot.auth import admin_id
 from bot.handlers import ADMIN_COMMANDS, BOT_COMMANDS, register_handlers
 from bot.lifecycle import install_stop_signals
 from bot.services import SERVICES_KEY, Services
-from config import DB_PATH, TELEGRAM_BOT_TOKEN, check_config, get_timezone
+from config import DB_PATH, TELEGRAM_BOT_TOKEN, check_config, get_flight_provider, get_timezone
 from daemon.scheduler import register_jobs, stop_wall_clock_watcher
 from database.db import Database
-from providers.fast_flights import FastFlightsProvider
+from providers.factory import create_provider, normalize_provider_name
 from services.resolver import LocationResolver
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
@@ -77,13 +77,14 @@ def build_application(services: Services, token: str = TELEGRAM_BOT_TOKEN,
 def main() -> None:
     lock = acquire_instance_lock()  # noqa: F841 - held open for the life of the process
     check_config()
+    provider_name = normalize_provider_name(get_flight_provider())
     services = Services(
         db=Database(DB_PATH),
-        provider=FastFlightsProvider(),
+        provider=create_provider(provider_name),
         resolver=LocationResolver(),
         timezone=get_timezone(),
     )
-    logger.info("FareBot is starting")
+    logger.info("FareBot is starting (provider: %s)", provider_name)
     # Stop signals are handled by install_stop_signals, which cancels running searches first.
     build_application(services).run_polling(drop_pending_updates=True, stop_signals=None)
 
