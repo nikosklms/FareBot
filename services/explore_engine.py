@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
-from providers.base import AbstractFlightProvider
+from providers.base import AbstractFlightProvider, FlightSearchError
 from services.airports_data import MULTI_AIRPORT_CITIES, get_airport_country, get_region_airports
 from services.progress import Progress
 from utils.date_parser import generate_date_sequence
@@ -124,6 +124,10 @@ async def find_deals(
         nonlocal failed
         try:
             return await provider.search_flights(origin, code, departure_date, direct_only=direct_only)
+        except FlightSearchError as e:
+            failed += 1  # expected while Google blocks us: one line, not thousands of tracebacks
+            logger.debug("[EXPLORE] Query failed: %s -> %s on %s: %s", origin, code, departure_date, e)
+            return []
         except Exception:
             failed += 1
             logger.warning("[EXPLORE] Query failed: %s -> %s on %s", origin, code, departure_date, exc_info=True)

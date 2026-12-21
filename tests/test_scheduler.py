@@ -561,7 +561,7 @@ async def test_digest_retries_when_majority_of_queries_fail_and_delivers_when_ha
     from providers.base import FlightSearchError
 
     digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
-    # Oceania has 6 airports, 1 day = 6 queries. Fail 4 of 6 (>50%) -> retry & delete progress bar.
+    # Oceania has 6 airports, 1 day = 6 queries. Fail 4 of 6 (>50%) -> retry, keeping the progress message.
     fail_count = 0
 
     async def mostly_failing(origin, destination, departure_date, *args, **kwargs):
@@ -574,7 +574,10 @@ async def test_digest_retries_when_majority_of_queries_fail_and_delivers_when_ha
     provider.search_flights = mostly_failing
     await digest_job(digest_context(bot, digest.id))
     assert len(bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))) == 1
-    assert len(bot.telegram.calls_to("deleteMessage")) == 1
+    # Never send-then-delete: the user got a notification for it and then found nothing in the chat.
+    assert bot.telegram.calls_to("deleteMessage") == []
+    assert "I'll try again at" in bot.telegram.last_text
+    sent_before_retry = len(bot.telegram.calls_to("sendMessage"))
 
     # Now fail 3 of 6 (<=50%) on retry -> delivers immediately with note and schedules no further retry.
     [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
@@ -589,7 +592,10 @@ async def test_digest_retries_when_majority_of_queries_fail_and_delivers_when_ha
         return [FlightOffer(origin, destination, departure_date, price=45.0, airline="Air")]
 
     provider.search_flights = half_failing
+    assert retry_job.data.status is not None  # the retry reuses the same message
     await digest_job(digest_context(bot, retry_job.data))
+    # Only the results were sent as a new message; the progress message was edited, not re-sent.
+    assert len(bot.telegram.calls_to("sendMessage")) == sent_before_retry + 1
     assert "Weekly Flight Digest: ATH → Oceania" in bot.telegram.last_text
     assert "3 of 6 searches failed" in bot.telegram.last_text
 
