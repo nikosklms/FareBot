@@ -130,3 +130,29 @@ async def test_shortcut_accepts_region_aliases(bot, provider):
     await bot.finish_background_task()
     assert "North America" in bot.telegram.last_text
     assert any(dest == "JFK" for _, dest, _, _ in provider.queries)
+
+
+async def test_shortcut_accepts_dates_instead_of_days_ahead(bot, provider):
+    provider.offers = lambda origin, destination, day: [
+        FlightOffer(origin, destination, day, price=40.0 if day == future(41) else 60.0, airline="Air")]
+    await bot.send(f"/explore ATH oceania {future(40)}..{future(42)} 50 1 direct")
+    await bot.finish_background_task()
+    assert {(day, direct) for _, _, day, direct in provider.queries} == {(future(d), True) for d in (40, 41, 42)}
+    report = bot.telegram.last_text
+    assert "€40.00" in report and "€60.00" not in report  # the budget still applies
+    assert report.count("ATH ✈️") == 2  # 1 result in each of the two lists
+
+    provider.queries.clear()
+    await bot.send(f"/explore ATH oceania {future(5)}")
+    await bot.finish_background_task()
+    assert {day for _, _, day, _ in provider.queries} == {future(5)}
+
+
+async def test_shortcut_rejects_dates_it_cannot_search(bot, provider):
+    for dates, answer in ((f"{future(-3)}..{future(3)}", "in the past"), (f"{future(1)}..{future(340)}", "too long"),
+                          ("2027-13-40", "couldn't read that date"), ("-5", "couldn't read that date")):
+        await bot.send(f"/explore ATH europe {dates}")
+        assert answer in bot.telegram.last_text
+    await bot.send(f"/explore ATH europe 100 {future(3)}")  # dates go where the days ahead would
+    assert "Usage" in bot.telegram.last_text
+    assert provider.queries == []

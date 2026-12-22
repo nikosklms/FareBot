@@ -28,7 +28,7 @@ from bot.wizard import (
 from providers.slots import search_job
 from services.airports_data import REGION_LABELS, find_region, region_display_name
 from services.explore_engine import confirm_deals, find_deals, rank_deals
-from utils.date_parser import days_ahead_window, describe_window
+from utils.date_parser import days_ahead_window, describe_window, parse_date_or_range, window_problem
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ MAX_RESULTS = 20
 USAGE = ("Usage: <code>/explore ATH europe</code>\n"
          "Optionally add days ahead, budget (0 = any), number of results and direct flights only: "
          "<code>/explore ATH europe 30 100 10 direct</code>\n"
+         "Dates work instead of days ahead: <code>/explore ATH europe 2026-09-01..2026-09-15</code>\n"
          f"Regions: {', '.join(REGION_LABELS)}")
 
 
@@ -52,28 +53,41 @@ async def start(update: Update, context: Context) -> int:
 
 
 async def _shortcut(update: Update, context: Context, args: list[str]) -> None:
-    """ORIGIN REGION [DAYS] [BUDGET] [RESULTS] [direct]"""
+    """ORIGIN REGION [DAYS or DATE or START..END] [BUDGET] [RESULTS] [direct]"""
     region = find_region(args[1]) if len(args) > 1 else None
     direct_only = any(a.lower() in DIRECT_WORDS for a in args[2:])
     numbers = [a for a in args[2:] if a.lower() not in DIRECT_WORDS]
-    if not region or len(numbers) > 3 or not all(n.replace(".", "", 1).isdecimal() for n in numbers):
+    dates = numbers[0] if numbers and "-" in numbers[0] else None  # instead of the days ahead
+    if (not region or len(numbers) > 3
+            or not all(n.replace(".", "", 1).isdecimal() for n in numbers[1 if dates else 0:])):
         await update.message.reply_text(USAGE)
         return
     origin = get_services(context).resolver.best_guess(args[0])
     if not origin:
         await update.message.reply_text(f"❌ I don't know '{escape(args[0])}'. Type a city or airport name, or a code like ATH.")
         return
-    days = int(float(numbers[0])) if numbers else DEFAULT_DAYS
     limit = await max_range_days(get_services(context).db, update.effective_user.id)
-    if not 1 <= days <= limit:
-        await update.message.reply_text(f"❌ Days ahead must be between 1 and {limit}.")
-        return
+    if dates:
+        try:
+            start_date, end_date = parse_date_or_range(dates)
+        except ValueError:
+            await update.message.reply_text(f"❌ I couldn't read that date.\n{USAGE}")
+            return
+        problem = window_problem(start_date, end_date, max_days=limit)
+        if problem:
+            await update.message.reply_text(f"❌ {problem}")
+            return
+    else:
+        days = int(float(numbers[0])) if numbers else DEFAULT_DAYS
+        if not 1 <= days <= limit:
+            await update.message.reply_text(f"❌ Days ahead must be between 1 and {limit}.")
+            return
+        start_date, end_date = days_ahead_window(days)
     budget = float(numbers[1]) if len(numbers) > 1 else 0
     if budget > MAX_BUDGET:
         await update.message.reply_text(f"❌ The budget can be at most €{MAX_BUDGET:,}.")
         return
     limit = int(float(numbers[2])) if len(numbers) > 2 else DEFAULT_RESULT_LIMIT
-    start_date, end_date = days_ahead_window(max(1, days))
     await run_explore(update, context, origin, region, start_date, end_date, "both",
                       min(max(limit, 1), MAX_RESULTS), budget or None, direct_only)
 
