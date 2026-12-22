@@ -84,8 +84,18 @@ class GoogleFlightsClient:
                 limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=30),
                 cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
                 transport=self._transport,
+                event_hooks={"request": [self._stop_at_challenge]},
             )
         return self._client
+
+    @staticmethod
+    async def _stop_at_challenge(request: httpx.Request) -> None:
+        """Runs before every request, redirects included. Stopping before the verification page is requested
+        covers whatever it answers: a page, an error, or a redirect back to the search in a loop."""
+        path = request.url.path
+        if any(path == p or path.startswith(f"{p}/") for p in CHALLENGE_PATHS):
+            logger.warning(f"[RATE_LIMIT] Google Flights redirected to verification page ({path})")
+            raise GoogleRateLimitException(f"Redirected to {path}")
 
     async def fetch_html(self, q) -> str:
         url = f"https://www.google.com/travel/flights?{urllib.parse.urlencode(q.params())}"
@@ -104,9 +114,6 @@ class GoogleFlightsClient:
                            "Possible rate limiting.")
             raise GoogleRateLimitException(f"HTTP {response.status_code}")
         response.raise_for_status()
-        if any(response.url.path == p or response.url.path.startswith(f"{p}/") for p in CHALLENGE_PATHS):
-            logger.warning(f"[RATE_LIMIT] Google Flights redirected to verification page ({response.url.path})")
-            raise GoogleRateLimitException(f"Redirected to {response.url.path}")
         # CAPTCHA pages arrive as 200s; the parser spots them off the event loop (pages are ~2 MB).
         return response.text
 

@@ -631,3 +631,35 @@ async def test_sgsync_redirect_is_treated_as_blocked_by_health_and_search():
     with pytest.raises(FlightSearchError):
         await provider.search_flights("LHR", "JFK", "2027-01-06")
     await provider.close()
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(400, text="Bad request"),
+    httpx.Response(302, headers={"location": "https://www.google.com/travel/flights?tfs=x"}),
+], ids=["error", "loop"])
+async def test_any_answer_from_the_verification_page_pauses_and_it_is_never_requested(answer):
+    from providers.base import FlightSearchError
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path == "/travel/flights":
+            return httpx.Response(302, headers={"location": "https://www.google.com/sgsync?url=x"})
+        return answer
+
+    now = [0.0]
+
+    def clock():
+        now[0] += 0.001
+        return now[0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    provider = FastFlightsProvider(client=mock_client(handler), clock=clock, sleep=sleep)
+    for day in range(1, 7):
+        with pytest.raises(FlightSearchError):
+            await provider.search_flights("ATH", "SKG", f"2027-01-0{day}")
+    # The first search, its retry after the 60 s pause, then nothing during the 120 s one.
+    assert paths == ["/travel/flights"] * 2
+    assert provider.stats().rate_limit_pauses == 2
