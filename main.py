@@ -5,11 +5,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Optional
 
+import httpx
 from telegram import BotCommandScopeChat, LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import Application, ApplicationBuilder, Defaults
-from telegram.request import BaseRequest
+from telegram.request import BaseRequest, HTTPXRequest
 
 from bot.auth import admin_id
 from bot.handlers import ADMIN_COMMANDS, BOT_COMMANDS, register_handlers
@@ -28,6 +29,8 @@ logging.Formatter.converter = staticmethod(lambda seconds: datetime.fromtimestam
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+TELEGRAM_CONNECT_RETRIES = 3
 
 
 def acquire_instance_lock() -> IO[str]:
@@ -62,12 +65,20 @@ async def on_shutdown(app: Application) -> None:
     await app.bot_data[SERVICES_KEY].provider.close()
 
 
+def telegram_request(connections: int) -> HTTPXRequest:
+    """Tries again when a connection to Telegram can't be opened, so one bad moment doesn't lose a user's
+    command. Only opening it is retried, before anything is sent, so no message can arrive twice."""
+    limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
+    return HTTPXRequest(httpx_kwargs={
+        "transport": httpx.AsyncHTTPTransport(retries=TELEGRAM_CONNECT_RETRIES, limits=limits)})
+
+
 def build_application(services: Services, token: str = TELEGRAM_BOT_TOKEN,
                       request: Optional[BaseRequest] = None) -> Application:
     defaults = Defaults(parse_mode=ParseMode.HTML, link_preview_options=LinkPreviewOptions(is_disabled=True))
     builder = ApplicationBuilder().token(token).defaults(defaults).post_init(on_startup).post_shutdown(on_shutdown)
-    if request:
-        builder = builder.request(request).get_updates_request(request)
+    # The same pool sizes python-telegram-bot uses by default.
+    builder = builder.request(request or telegram_request(256)).get_updates_request(request or telegram_request(1))
     app = builder.build()
     app.bot_data[SERVICES_KEY] = services
     register_handlers(app)
