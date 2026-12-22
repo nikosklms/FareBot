@@ -10,8 +10,8 @@ from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandl
 
 from bot.delivery import deliver
 from bot.formatting import (
-    GOOGLE_UNREACHABLE, failed_searches_note, flight_type_label, offers_block, progress_text, query_scope,
-    short_window,
+    SEARCH_UNREACHABLE, failed_searches_note, flight_type_label, offers_block, progress_text, query_scope,
+    short_window, skipped_days_note,
 )
 from bot.lifecycle import RESTART_NOTICE
 from bot.keyboards import (
@@ -29,7 +29,9 @@ from providers.fast_flights import build_google_flights_url
 from providers.slots import search_job
 from services.airports_data import region_display_name
 from services.progress import Progress
-from utils.date_parser import describe_window, generate_date_sequence, parse_date_or_range, window_problem
+from utils.date_parser import (
+    describe_window, generate_date_sequence, parse_date_or_range, spread_dates, window_problem,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +182,9 @@ async def run_search(update: Update, context: Context, origin: str, destination:
 
 async def _search_and_report(services: Services, status: Message, header: str,
                              stop: Optional[InlineKeyboardMarkup], origin: str, destination: str,
-                             dates: list[str], direct_only: bool) -> None:
+                             window: list[str], direct_only: bool) -> None:
+    dates = spread_dates(window, services.provider.max_searches_per_run)
+
     async def show_progress(done: int, total: int, seconds: float) -> None:
         details = f"{short_window(dates[0], dates[-1])} · {query_scope(1, total)}"
         await _edit_quietly(status, progress_text(header, details, done, total, seconds), stop)
@@ -188,11 +192,14 @@ async def _search_and_report(services: Services, status: Message, header: str,
     provider = services.provider
     progress = Progress(len(dates), show_progress if len(dates) > 1 else None,
                         provider.average_latency() / provider.concurrency, estimate=provider.seconds_left)
+    errors: list[FlightSearchError] = []
+
     async def search_day(day: str) -> Optional[list]:
         try:
             return await provider.search_flights(origin=origin, destination=destination, departure_date=day,
                                                  direct_only=direct_only)
-        except FlightSearchError:
+        except FlightSearchError as e:
+            errors.append(e)
             return None
 
     try:
@@ -203,15 +210,19 @@ async def _search_and_report(services: Services, status: Message, header: str,
         await _edit_quietly(status, RESTART_NOTICE if services.shutting_down else "⏹ Search stopped.")
         raise
 
-    failed = sum(1 for batch in batches if batch is None)
+    failed = len(errors)
+    if errors:
+        logger.warning("[SEARCH] %s -> %s: %d of %d days failed, the first with: %s",
+                       origin, destination, failed, len(dates), errors[0])
     bot, chat_id = status.get_bot(), status.chat_id
     if failed == len(dates):
-        await deliver(bot, chat_id, status, [f"{header}\n\n{GOOGLE_UNREACHABLE}"])
+        await deliver(bot, chat_id, status, [f"{header}\n\n{SEARCH_UNREACHABLE}"])
         return
     offers = [offer for batch in batches if batch for offer in batch]
     end_date = dates[-1] if len(dates) > 1 else None
     text, keyboard = search_results(origin, destination, dates[0], end_date, direct_only, offers)
-    note = failed_searches_note(failed, len(dates), "days")
+    notes = (skipped_days_note(window, dates), failed_searches_note(failed, len(dates), "days"))
+    note = "\n".join(n for n in notes if n)
     await deliver(bot, chat_id, status, [text + (f"\n\n{note}" if note else "")], keyboard)
 
 

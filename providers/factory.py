@@ -2,17 +2,18 @@
 import os
 from typing import Optional
 
-from providers.amadeus import AmadeusProvider
+from providers.api_base import DEFAULT_MAX_SEARCHES
 from providers.base import AbstractFlightProvider
 from providers.duffel import DuffelProvider
 from providers.fast_flights import FastFlightsProvider
+from providers.ignav import IgnavProvider
 from providers.kiwi import KiwiProvider
 from providers.serp import SearchApiProvider, SerpApiProvider
 
-PROVIDER_NAMES = ("google", "amadeus", "duffel", "kiwi", "serpapi", "searchapi")
+PROVIDER_NAMES = ("google", "ignav", "duffel", "kiwi", "serpapi", "searchapi")
 _ALIASES = {"fast_flights": "google", "google_flights": "google"}
 _REQUIRED_ENV: dict[str, tuple[str, ...]] = {
-    "amadeus": ("AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET"),
+    "ignav": ("IGNAV_API_KEY",),
     "duffel": ("DUFFEL_API_KEY",),
     "kiwi": ("KIWI_API_KEY",),
     "serpapi": ("SERPAPI_API_KEY",),
@@ -29,6 +30,10 @@ def normalize_provider_name(name: Optional[str] = None) -> str:
     return _ALIASES.get(normalized, normalized)
 
 
+def _max_searches() -> str:
+    return os.getenv("API_MAX_SEARCHES", "").strip() or str(DEFAULT_MAX_SEARCHES)
+
+
 def provider_config_problem(name: Optional[str] = None) -> Optional[str]:
     """Return a human-readable configuration error for the selected provider, or None."""
     provider = normalize_provider_name(name)
@@ -38,6 +43,9 @@ def provider_config_problem(name: Optional[str] = None) -> Optional[str]:
     missing = [var for var in _REQUIRED_ENV.get(provider, ()) if not os.getenv(var, "").strip()]
     if missing:
         return f"FLIGHT_PROVIDER='{provider}' requires: {', '.join(missing)}."
+    limit = _max_searches()
+    if provider != "google" and not (limit.isascii() and limit.isdecimal() and int(limit) > 0):
+        return f"API_MAX_SEARCHES must be a whole number above 0, not '{limit}'."
     return None
 
 
@@ -50,18 +58,16 @@ def create_provider(name: Optional[str] = None) -> AbstractFlightProvider:
 
     if provider == "google":
         return FastFlightsProvider()
-    if provider == "amadeus":
-        return AmadeusProvider(
-            client_id=os.environ["AMADEUS_CLIENT_ID"].strip(),
-            client_secret=os.environ["AMADEUS_CLIENT_SECRET"].strip(),
-            env=os.getenv("AMADEUS_ENV", "production"),
-        )
+    limit = int(_max_searches())
+    if provider == "ignav":
+        return IgnavProvider(api_key=os.environ["IGNAV_API_KEY"].strip(),
+                             market=os.getenv("IGNAV_MARKET", "").strip() or "GR", max_searches_per_run=limit)
     if provider == "duffel":
-        return DuffelProvider(api_key=os.environ["DUFFEL_API_KEY"].strip())
+        return DuffelProvider(api_key=os.environ["DUFFEL_API_KEY"].strip(), max_searches_per_run=limit)
     if provider == "kiwi":
-        return KiwiProvider(api_key=os.environ["KIWI_API_KEY"].strip())
+        return KiwiProvider(api_key=os.environ["KIWI_API_KEY"].strip(), max_searches_per_run=limit)
     if provider == "serpapi":
-        return SerpApiProvider(api_key=os.environ["SERPAPI_API_KEY"].strip())
+        return SerpApiProvider(api_key=os.environ["SERPAPI_API_KEY"].strip(), max_searches_per_run=limit)
     if provider == "searchapi":
-        return SearchApiProvider(api_key=os.environ["SEARCHAPI_API_KEY"].strip())
+        return SearchApiProvider(api_key=os.environ["SEARCHAPI_API_KEY"].strip(), max_searches_per_run=limit)
     raise ValueError(f"Unknown FLIGHT_PROVIDER '{provider}'.")

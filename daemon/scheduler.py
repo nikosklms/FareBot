@@ -1,7 +1,7 @@
 """Background jobs: tracker price checks, weekly digests, nightly cleanup and a daily health check."""
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import html
 import logging
 import time as time_module
@@ -13,9 +13,8 @@ from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import Application, ContextTypes, JobQueue
 
 from bot.formatting import (
-    GOOGLE_UNREACHABLE, budget_text, deal_report, digest_window_text, eur, failed_searches_note, flight_type_label,
-    offers_block, progress_text,
-    query_scope, short_window, split_message,
+    SEARCH_UNREACHABLE, budget_text, deal_report, digest_window_text, eur, explore_notes, flight_type_label,
+    offers_block, progress_text, query_scope, short_window, split_message,
 )
 from bot import auth
 from bot.deal_buttons import COLLAPSED, remember_deal_buttons
@@ -29,7 +28,7 @@ from providers.base import FlightSearchError, PartialSearchError
 from providers.fast_flights import build_google_flights_url
 from providers.slots import search_job
 from services.airports_data import region_display_name
-from services.explore_engine import DealSection, find_deals, rank_deals
+from services.explore_engine import DealSection, KnownDeals, confirm_deals, find_deals, rank_deals
 from utils.date_parser import describe_window, is_past, now_local, today_local
 
 logger = logging.getLogger(__name__)
@@ -68,6 +67,7 @@ class DigestRetry:
     deadline: datetime
     prepared: Optional[PreparedDigest] = None
     status: Optional[Message] = None  # the one progress message, edited on every retry
+    found: KnownDeals = field(default_factory=dict)  # searches that worked, so a retry runs only the others
 
 
 @dataclass
@@ -77,6 +77,7 @@ class DigestAttemptResult:
     prepared: Optional[PreparedDigest] = None
     user_id: Optional[int] = None
     status: Optional[Message] = None
+    found: KnownDeals = field(default_factory=dict)
 
 
 def tracker_job_name(tracker_id: int) -> str:
@@ -261,7 +262,8 @@ async def check_tracker(services: Services, bot: Bot, tracker_id: int) -> bool:
                 )
     except PartialSearchError as e:
         offers, partial = e.offers, True
-    except FlightSearchError:
+    except FlightSearchError as e:
+        logger.warning("[TRACKER] #%d search failed: %s", tracker.id, e)
         offers = None
 
     # A range search can take minutes; the user may have paused, deleted or edited the tracker meanwhile.
@@ -350,24 +352,26 @@ async def digest_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     data = context.job.data
     if isinstance(data, DigestRetry):
         digest_id, attempt, deadline, prepared = data.digest_id, data.attempt, data.deadline, data.prepared
-        status = data.status
-        if now_local(services.timezone) > deadline:
+        status, found = data.status, data.found
+        if now_local(services.timezone) > deadline:  # e.g. the host slept through the retry
             logger.info("[DIGEST] #%d retry window expired (attempt %d); skipping until next week", digest_id, attempt)
+            digest = await services.db.get_digest(digest_id)
+            if digest:  # the message still promises another try
+                await _edit(status, f"{_digest_title(digest)}\n\n⚠️ This week's digest couldn't be finished in time. "
+                                    f"It runs again next {digest.delivery_day} at {digest.delivery_time}.")
             return
     else:
-        digest_id, attempt, prepared, status = data, 0, None, None
+        digest_id, attempt, prepared, status, found = data, 0, None, None, {}
         today = today_local(services.timezone)
         if services.digest_runs.get(digest_id) == today:
             return  # the clocks went back, so tonight this delivery time came round twice
         services.digest_runs[digest_id] = today
         deadline = now_local(services.timezone) + DIGEST_RETRY_WINDOW
 
-    # Only offer a retry that will really be scheduled, so the user is never told "trying again at" in vain.
-    can_retry = (attempt < DIGEST_RETRIES and job_queue is not None
-                 and now_local(services.timezone) + timedelta(seconds=DIGEST_RETRY_SECONDS) <= deadline)
+    retry_deadline = deadline if attempt < DIGEST_RETRIES and job_queue is not None else None
     try:
         result = await _attempt_digest(services, context.bot, digest_id, context.user_data,
-                                       can_retry=can_retry, prepared=prepared, status=status)
+                                       retry_deadline=retry_deadline, prepared=prepared, status=status, found=found)
     except asyncio.CancelledError:
         return  # shutting down; _attempt_digest already told the user
 
@@ -382,21 +386,17 @@ async def digest_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if result.needs_retry:
         next_attempt = attempt + 1
-        if can_retry:
-            _remove_jobs(job_queue, digest_retry_name(digest_id))
-            logger.info("[DIGEST] #%d retrying in %d minutes (retry %d of %d)",
-                        digest_id, DIGEST_RETRY_SECONDS // 60, next_attempt, DIGEST_RETRIES)
-            job_queue.run_once(
-                digest_job,
-                when=DIGEST_RETRY_SECONDS,
-                data=DigestRetry(digest_id, next_attempt, deadline, result.prepared, result.status),
-                name=digest_retry_name(digest_id),
-                user_id=result.user_id,
-                chat_id=result.user_id,
-            )
-        else:
-            logger.warning("[DIGEST] #%d could not be delivered after %d retries; next try is next week",
-                           digest_id, attempt)
+        _remove_jobs(job_queue, digest_retry_name(digest_id))
+        logger.info("[DIGEST] #%d retrying in %d minutes (retry %d of %d)",
+                    digest_id, DIGEST_RETRY_SECONDS // 60, next_attempt, DIGEST_RETRIES)
+        job_queue.run_once(
+            digest_job,
+            when=DIGEST_RETRY_SECONDS,
+            data=DigestRetry(digest_id, next_attempt, deadline, result.prepared, result.status, result.found),
+            name=digest_retry_name(digest_id),
+            user_id=result.user_id,
+            chat_id=result.user_id,
+        )
 
 
 async def send_digest(services: Services, bot: Bot, digest_id: int, user_data: Optional[dict] = None) -> bool:
@@ -404,14 +404,28 @@ async def send_digest(services: Services, bot: Bot, digest_id: int, user_data: O
 
     With user_data, the report ends with a 'Track a deal' button that expands into per-deal buttons.
     """
-    result = await _attempt_digest(services, bot, digest_id, user_data, can_retry=False, prepared=None)
+    result = await _attempt_digest(services, bot, digest_id, user_data)
     return result.keep_scheduled
 
 
+def _digest_title(digest: Digest) -> str:
+    return (f"🗞️ <b>Weekly Flight Digest: {digest.origin_code} → {region_display_name(digest.region)}</b>"
+            + (" · direct only" if digest.direct_only else ""))
+
+
 async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_data: Optional[dict] = None,
-                          *, can_retry: bool = False,
+                          *, retry_deadline: Optional[datetime] = None,
                           prepared: Optional[PreparedDigest] = None,
-                          status: Optional[Message] = None) -> DigestAttemptResult:
+                          status: Optional[Message] = None,
+                          found: Optional[KnownDeals] = None) -> DigestAttemptResult:
+    """Search and send one digest. With retry_deadline, a failed attempt asks for a retry if one fits before it."""
+    found = {} if found is None else found
+
+    def retry_time() -> Optional[datetime]:
+        """When a retry would run, or None. Ask after searching: a search can take many minutes."""
+        at = now_local(services.timezone) + timedelta(seconds=DIGEST_RETRY_SECONDS)
+        return at if retry_deadline and at <= retry_deadline else None
+
     digest = await services.db.get_digest(digest_id)
     if not digest or digest.status != ACTIVE:
         return DigestAttemptResult(keep_scheduled=False)
@@ -420,8 +434,7 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
         await services.db.set_digest_status(digest.id, PAUSED)
         return DigestAttemptResult(keep_scheduled=False)
 
-    region = region_display_name(digest.region)
-    title = f"🗞️ <b>Weekly Flight Digest: {digest.origin_code} → {region}</b>" + (" · direct only" if digest.direct_only else "")
+    title = _digest_title(digest)
     today = today_local(services.timezone)
     start, end = digest.window(today)
     if is_past(end or start, today):
@@ -432,7 +445,6 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
         start = today.isoformat()
 
     searching = f"{title}\n\n⏳ Searching deals for {digest_window_text(digest)}…"
-    retry_at = (now_local(services.timezone) + timedelta(seconds=DIGEST_RETRY_SECONDS)).strftime("%H:%M")
     if prepared is None:
         try:
             if status is not None:
@@ -447,7 +459,8 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
             return DigestAttemptResult(keep_scheduled=False)  # don't run a whole explore for someone who can't receive it
         except TelegramError:
             logger.warning("Failed to send digest #%d start message; skipping search", digest.id, exc_info=True)
-            return DigestAttemptResult(keep_scheduled=True, needs_retry=can_retry, user_id=digest.user_id)
+            return DigestAttemptResult(keep_scheduled=True, needs_retry=retry_time() is not None,
+                                       user_id=digest.user_id, found=found)
 
         when = short_window(start, end)
 
@@ -458,23 +471,28 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
             with search_job(f"digest #{digest.id}", interactive=False):
                 search = await find_deals(services.provider, digest.origin_code, digest.region, start, end,
                                           max_budget=digest.max_budget, on_progress=progress,
-                                          direct_only=digest.direct_only)
+                                          direct_only=digest.direct_only, known=found)
+                mostly_failed = search.failed_queries > search.total_queries / 2
+                retry_at = retry_time() if mostly_failed else None
+                sections = [] if retry_at else await confirm_deals(
+                    services.provider, rank_deals(search.deals, digest.sort_mode, digest.max_results, digest.region),
+                    digest.max_budget, digest.direct_only)
         except asyncio.CancelledError:
             await _edit(status, f"{title}\n\n⏹ This week's digest was interrupted because the bot restarted. "
                                 f"It runs again next {digest.delivery_day} at {digest.delivery_time}.")
             raise
 
-        mostly_failed = search.all_failed or (search.total_queries > 0 and search.failed_queries > search.total_queries / 2)
-        if mostly_failed and can_retry:
-            status = await _edit(status, f"{title}\n\n⚠️ Google is temporarily blocking searches, so this week's "
-                                         f"digest couldn't run yet. I'll try again at {retry_at}.") or status
-            return DigestAttemptResult(keep_scheduled=True, needs_retry=True, user_id=digest.user_id, status=status)
+        if retry_at:
+            status = await _edit(status, f"{title}\n\n⚠️ Most searches failed (I may be sending too many requests right "
+                                         f"now), so this week's digest isn't ready yet. I'll try again at "
+                                         f"{retry_at:%H:%M} and keep what I found so far.") or status
+            return DigestAttemptResult(keep_scheduled=True, needs_retry=True, user_id=digest.user_id, status=status,
+                                       found=found)
 
-        sections = rank_deals(search.deals, digest.sort_mode, digest.max_results, digest.region)
-        note = failed_searches_note(search.failed_queries, search.total_queries)
+        note = explore_notes(search)
         if not sections:
-            if search.all_failed or mostly_failed:
-                text = f"{title}\n\n{GOOGLE_UNREACHABLE} This week's digest couldn't run."
+            if mostly_failed:
+                text = f"{title}\n\n{SEARCH_UNREACHABLE} This week's digest couldn't run."
             else:
                 text = (f"{title}\n\nℹ️ No deals found this week (budget: {budget_text(digest.max_budget)}).\n"
                         "You can change the budget in /mytracks." + (f"\n\n{note}" if note else ""))
@@ -487,7 +505,7 @@ async def _attempt_digest(services: Services, bot: Bot, digest_id: int, user_dat
     last_message = await deliver(bot, digest.user_id, status, prepared.chunks, track_markup)
     if last_message is None:
         # Keep the progress message: the retry edits or replaces it, instead of messages appearing and vanishing.
-        if can_retry:
+        if retry_time():
             return DigestAttemptResult(keep_scheduled=True, needs_retry=True, prepared=prepared,
                                        user_id=digest.user_id, status=status)
         logger.warning("[DIGEST] #%d final report could not be delivered", digest.id)

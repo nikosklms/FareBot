@@ -120,3 +120,33 @@ async def test_airports_covered_by_another_are_searched_once():
     await find_deals(provider, "ATH", "middle_east", future(1))
     destinations = [destination for _, destination, _, _ in provider.queries]
     assert "IST" in destinations and "SAW" not in destinations  # IST already searches SAW
+
+
+async def test_failed_searches_log_their_reason_once(caplog):
+    from providers.base import FlightSearchError
+    provider = FakeProvider()
+
+    async def refused(*args, **kwargs):
+        raise FlightSearchError("SerpApiProvider HTTP 401")
+
+    provider.search_flights = refused
+    search = await find_deals(provider, "ATH", "oceania", "2027-01-01")
+    assert search.all_failed
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "[EXPLORE] ATH -> oceania: 6 searches failed, the first with: SerpApiProvider HTTP 401"]
+
+
+async def test_search_limit_checks_fewer_days_and_says_so():
+    from bot.formatting import explore_notes, short_window
+    provider = FakeProvider()
+    provider.max_searches_per_run = 20  # Oceania has 6 airports: 3 days each
+    search = await find_deals(provider, "ATH", "oceania", "2027-01-01", "2027-01-31")
+    assert len(provider.queries) == search.total_queries == 18
+    assert {day for _, _, day, _ in provider.queries} == {"2027-01-01", "2027-01-16", "2027-01-31"}
+    assert f"skipped {short_window('2027-01-02', '2027-01-15')}, {short_window('2027-01-17', '2027-01-30')}." in explore_notes(search)
+
+    provider.max_searches_per_run = 2  # still one day per destination
+    assert (await find_deals(provider, "ATH", "oceania", "2027-01-01", "2027-01-31")).total_queries == 6
+    provider.max_searches_per_run = None
+    search = await find_deals(provider, "ATH", "oceania", "2027-01-01", "2027-01-31")
+    assert search.total_queries == 6 * 31 and explore_notes(search) == ""

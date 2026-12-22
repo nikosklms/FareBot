@@ -1,13 +1,13 @@
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Awaitable, Callable, Optional
 
 from providers.base import AbstractFlightProvider, FlightSearchError
 from services.airports_data import MULTI_AIRPORT_CITIES, get_airport_country, get_region_airports
 from services.progress import Progress
-from utils.date_parser import generate_date_sequence
+from utils.date_parser import chunk_dates, generate_date_sequence, spread_dates
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ class Deal:
     baseline_price: Optional[float]
     discount_pct: float
     arrival: Optional[str] = None
+    price_only: bool = False  # airline and stops aren't known (see FlightOffer); confirm_deals() finds them
 
 
 @dataclass
@@ -40,10 +41,16 @@ class DealSearch:
     deals: list[Deal]
     failed_queries: int
     total_queries: int
+    window: list[str] = field(default_factory=list)
+    dates: list[str] = field(default_factory=list)  # the days of the window searched: not all, if searches per run are limited
 
     @property
     def all_failed(self) -> bool:
         return self.total_queries > 0 and self.failed_queries == self.total_queries
+
+
+# Deals of every search that worked, by airport and the days it covered.
+KnownDeals = dict[tuple[str, tuple[str, ...]], list[Deal]]
 
 
 @dataclass
@@ -91,8 +98,14 @@ async def find_deals(
     max_budget: Optional[float] = None,
     on_progress: Optional[ProgressCallback] = None,
     direct_only: bool = False,
+    known: Optional[KnownDeals] = None,
 ) -> DealSearch:
-    """Query every airport in a region for every date in the window."""
+    """Query every airport in a region for every date in the window.
+
+    Searches already in `known` aren't repeated, and the ones that work are added to it, so passing
+    the same dict again (with the same settings) runs only the searches that failed.
+    """
+    known = {} if known is None else known
     origin = origin.upper()
     region = region.lower().strip()
     origin_country = get_airport_country(origin)
@@ -104,9 +117,16 @@ async def find_deals(
         logger.warning("[EXPLORE] No airports to query for region '%s'", region)
         return DealSearch([], 0, 0)
 
-    dates = generate_date_sequence(start_date, end_date) if end_date else [start_date]
-    total = len(airports) * len(dates)
-    logger.info("[EXPLORE] %s -> %s: %d airports x %d days = %d queries", origin, region, len(airports), len(dates), total)
+    window = generate_date_sequence(start_date, end_date) if end_date else [start_date]
+    limit = provider.max_searches_per_run
+    chunks = chunk_dates(window, provider.days_per_search)  # the days each search covers, usually one
+    if limit:
+        chunks = spread_dates(chunks, limit // len(airports))
+    dates = [day for chunk in chunks for day in chunk]
+    total = len(airports) * len(chunks)
+    missing = [(a, c) for a in airports for c in chunks if (a["code"], tuple(c)) not in known]
+    logger.info("[EXPLORE] %s -> %s: %d airports x %d days = %d queries, %d already done",
+                origin, region, len(airports), len(dates), total, total - len(missing))
 
     t_start = time.perf_counter()
 
@@ -114,27 +134,28 @@ async def find_deals(
         if on_progress:
             await on_progress(done, total_queries, seconds_left, len(airports), len(dates))
 
-    progress = Progress(total, report, provider.average_latency() / provider.concurrency,
+    progress = Progress(len(missing), report, provider.average_latency() / provider.concurrency,
                         estimate=provider.seconds_left)
     await progress.start()
 
-    failed = 0
+    errors: list[Exception] = []
 
-    async def fetch(code: str, departure_date: str) -> list:
-        nonlocal failed
+    async def fetch(code: str, days: list[str]) -> Optional[list]:
         try:
-            return await provider.search_flights(origin, code, departure_date, direct_only=direct_only)
+            return await provider.search_days(origin, code, days, direct_only=direct_only)
         except FlightSearchError as e:
-            failed += 1  # expected while Google blocks us: one line, not thousands of tracebacks
-            logger.debug("[EXPLORE] Query failed: %s -> %s on %s: %s", origin, code, departure_date, e)
-            return []
-        except Exception:
-            failed += 1
-            logger.warning("[EXPLORE] Query failed: %s -> %s on %s", origin, code, departure_date, exc_info=True)
-            return []
+            errors.append(e)  # expected while we're blocked: summed up in one line below, not thousands of tracebacks
+            logger.debug("[EXPLORE] Query failed: %s -> %s on %s: %s", origin, code, days[0], e)
+            return None
+        except Exception as e:
+            errors.append(e)
+            logger.warning("[EXPLORE] Query failed: %s -> %s on %s", origin, code, days[0], exc_info=True)
+            return None
 
-    async def query(airport: dict, departure_date: str) -> list[Deal]:
-        offers = await progress.track(fetch(airport["code"], departure_date))
+    async def query(airport: dict, days: list[str]) -> None:
+        offers = await progress.track(fetch(airport["code"], days))
+        if offers is None:
+            return
         deals = []
         for offer in offers:
             if max_budget and offer.price > max_budget:
@@ -151,14 +172,18 @@ async def find_deals(
                 baseline_price=baseline_price(offer.typical_min, offer.typical_max),
                 discount_pct=calculate_discount_score(offer.price, offer.typical_min, offer.typical_max),
                 arrival=offer.destination,
+                price_only=offer.price_only,
             ))
-        return deals
+        known[airport["code"], tuple(days)] = deals
 
-    results = await asyncio.gather(*(query(a, d) for a in airports for d in dates))
-    deals = [deal for batch in results for deal in batch]
+    await asyncio.gather(*(query(a, c) for a, c in missing))
+    deals = [deal for a in airports for c in chunks for deal in known.get((a["code"], tuple(c)), [])]
     logger.info("[EXPLORE] %s -> %s finished in %.1fs: %d candidate deals, %d of %d queries failed",
-                origin, region, time.perf_counter() - t_start, len(deals), failed, total)
-    return DealSearch(deals, failed, total)
+                origin, region, time.perf_counter() - t_start, len(deals), len(errors), total)
+    if errors:
+        logger.warning("[EXPLORE] %s -> %s: %d searches failed, the first with: %s",
+                       origin, region, len(errors), errors[0])
+    return DealSearch(deals, len(errors), total, window=window, dates=dates)
 
 
 def _one_per_destination(deals: list[Deal], limit: int, cap_per_country: bool) -> list[Deal]:
@@ -178,17 +203,54 @@ def _one_per_destination(deals: list[Deal], limit: int, cap_per_country: bool) -
     return picked
 
 
+def _by(sort_mode: str) -> Callable[[Deal], tuple]:
+    return (lambda d: (d.price,)) if sort_mode == "price" else (lambda d: (-d.discount_pct, d.price))
+
+
 def rank_deals(deals: list[Deal], sort_mode: str, limit: int, region: str) -> list[DealSection]:
     """Best deal per destination, at most two per country (except Greek islands)."""
     cap_per_country = region.lower() != "islands"
     modes = ["discount", "price"] if sort_mode == "both" else [sort_mode]
     sections = []
     for mode in modes:
-        if mode == "price":
-            ordered = sorted(deals, key=lambda d: d.price)
-        else:
-            ordered = sorted(deals, key=lambda d: (-d.discount_pct, d.price))
-        picked = _one_per_destination(ordered, limit, cap_per_country)
+        picked = _one_per_destination(sorted(deals, key=_by(mode)), limit, cap_per_country)
         if picked:
             sections.append(DealSection(mode, picked))
     return sections
+
+
+async def confirm_deals(provider: AbstractFlightProvider, sections: list[DealSection],
+                        max_budget: Optional[float] = None, direct_only: bool = False) -> list[DealSection]:
+    """Look up the flight behind each price_only deal about to be shown: its airline, stops and exact price.
+
+    A deal is dropped when no flight is on sale or it's over budget after all. When the lookup itself
+    fails, the deal stays as it is and is shown without those details.
+    """
+    async def confirm(deal: Deal) -> Optional[Deal]:
+        try:
+            offers = await provider.search_flights(deal.origin, deal.destination, deal.departure_date,
+                                                   direct_only=direct_only)
+        except FlightSearchError as e:
+            logger.warning("[EXPLORE] Couldn't look up %s -> %s on %s: %s",
+                           deal.origin, deal.destination, deal.departure_date, e)
+            return deal
+        if not offers or (max_budget and offers[0].price > max_budget):
+            return None
+        best = offers[0]
+        return replace(deal, price=best.price, airline=best.airline or "Various", is_direct=best.is_direct,
+                       baseline_price=baseline_price(best.typical_min, best.typical_max),
+                       discount_pct=calculate_discount_score(best.price, best.typical_min, best.typical_max),
+                       arrival=best.destination, price_only=False)
+
+    # The same deal can be in both sections: look it up once.
+    unconfirmed = {(d.destination, d.departure_date): d for s in sections for d in s.deals if d.price_only}
+    if not unconfirmed:
+        return sections
+    confirmed = dict(zip(unconfirmed, await asyncio.gather(*(confirm(d) for d in unconfirmed.values())), strict=True))
+    result = []
+    for section in sections:
+        deals = [confirmed.get((d.destination, d.departure_date), d) for d in section.deals]
+        deals = sorted((d for d in deals if d is not None), key=_by(section.sort_mode))
+        if deals:
+            result.append(DealSection(section.sort_mode, deals))
+    return result

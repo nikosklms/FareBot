@@ -19,7 +19,7 @@ from providers.base import (
 )
 from providers.result_cache import ResultCache
 from providers.slots import CURRENT_JOB, SlotScheduler
-from utils.date_parser import generate_date_sequence
+from utils.date_parser import generate_date_sequence, spread_dates
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,8 @@ FIRST_PAUSE_SECONDS = 60
 MAX_PAUSE_SECONDS = 15 * 60
 MAX_WAIT_SECONDS = 60
 RATE_LIMIT_STATUSES = (429, 503)
+# A 30-day Europe explore is ~1,080 searches, more than many API plans include in a month.
+DEFAULT_MAX_SEARCHES = 100
 
 _ISO_DT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?")
 
@@ -72,16 +74,20 @@ class ApiFlightProvider(AbstractFlightProvider):
     inherits the no-op default so paid APIs are never charged for daily health checks.
     """
 
+    rate_limit_statuses: tuple[int, ...] = RATE_LIMIT_STATUSES
+
     def __init__(
         self,
         timeout: float = 15.0,
         concurrency: int = 3,
+        max_searches_per_run: int = DEFAULT_MAX_SEARCHES,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         cache: Optional[ResultCache] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.concurrency = concurrency
+        self.max_searches_per_run = max_searches_per_run
         self._timeout = timeout
         self._transport = transport
         self._client: Optional[httpx.AsyncClient] = None
@@ -174,16 +180,22 @@ class ApiFlightProvider(AbstractFlightProvider):
                 except httpx.HTTPError as e:
                     raise FlightSearchError(f"{type(self).__name__} network error: {e}") from e
                 self._latencies.append(time.perf_counter() - t0)
-                if response.status_code in RATE_LIMIT_STATUSES:
+                if response.status_code in self.rate_limit_statuses:
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     self._pause_after_block(f"HTTP {response.status_code}", started, retry_after=retry_after)
                     continue
                 if started > self._paused_at:
                     self._next_pause = FIRST_PAUSE_SECONDS
                 if response.status_code >= 400:
-                    raise FlightSearchError(f"{type(self).__name__} HTTP {response.status_code}")
+                    detail = self._error_detail(response)
+                    raise FlightSearchError(f"{type(self).__name__} HTTP {response.status_code}"
+                                            + (f" ({detail})" if detail else ""))
                 return response
         raise FlightSearchError(f"{type(self).__name__} still rate-limited after pause")
+
+    def _error_detail(self, response: httpx.Response) -> str:
+        """What the API says went wrong, for the log. Never the raw body, which could repeat the API key."""
+        return ""
 
     async def _json(self, response: httpx.Response) -> dict:
         try:
@@ -206,6 +218,14 @@ class ApiFlightProvider(AbstractFlightProvider):
     ) -> List[FlightOffer]:
         """Fetch raw offers for a single route/date without caching."""
 
+    def _in_currency(self, offers: List[FlightOffer], currency: str) -> List[FlightOffer]:
+        """Budgets and messages are in the requested currency; an API that ignores it (Duffel uses the
+        account's) must fail loudly, not have its £100 read as €100."""
+        priced = [o for o in offers if o.currency == currency]
+        if offers and not priced:
+            raise FlightSearchError(f"{type(self).__name__} answered in {offers[0].currency}, not {currency}")
+        return priced
+
     async def search_flights(
         self,
         origin: str,
@@ -221,7 +241,7 @@ class ApiFlightProvider(AbstractFlightProvider):
 
         async def fetch() -> List[FlightOffer]:
             raw = await self._search_route(orig, dest, departure_date, return_date, currency, direct_only)
-            offers = [o for o in raw if o.is_direct or not direct_only]
+            offers = [o for o in self._in_currency(raw, currency) if o.is_direct or not direct_only]
             offers.sort(key=lambda o: o.price)
             return offers
 
@@ -236,7 +256,11 @@ class ApiFlightProvider(AbstractFlightProvider):
         currency: str = "EUR",
         direct_only: bool = False,
     ) -> List[FlightOffer]:
-        dates = generate_date_sequence(start_date, end_date)
+        dates = spread_dates(generate_date_sequence(start_date, end_date), self.max_searches_per_run)
+        return await self._search_dates(origin, destination, dates, currency, direct_only)
+
+    async def _search_dates(self, origin: str, destination: str, dates: list[str], currency: str,
+                            direct_only: bool) -> List[FlightOffer]:
         if not dates:
             return []
         results = await asyncio.gather(*(
@@ -251,7 +275,7 @@ class ApiFlightProvider(AbstractFlightProvider):
         ), return_exceptions=True)
         failures = [r for r in results if isinstance(r, FlightSearchError)]
         if len(failures) == len(dates):
-            raise FlightSearchError(f"Couldn't search {origin} -> {destination} on any day from {start_date}")
+            raise FlightSearchError(f"Couldn't search {origin} -> {destination} on any day from {dates[0]}")
         for result in results:
             if isinstance(result, BaseException) and not isinstance(result, FlightSearchError):
                 raise result

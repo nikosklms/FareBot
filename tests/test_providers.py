@@ -6,7 +6,6 @@ import httpx
 import pytest
 
 import config
-from providers.amadeus import AMADEUS_PROD_URL, AMADEUS_TEST_URL, AmadeusProvider
 from providers.api_base import ApiFlightProvider, calc_day_offset, parse_iso_datetime
 from providers.base import FlightOffer, FlightSearchError, PartialSearchError
 from providers.duffel import DuffelProvider
@@ -21,9 +20,7 @@ from providers.serp import SearchApiProvider, SerpApiProvider
 
 ALL_PROVIDER_ENV_VARS = (
     "FLIGHT_PROVIDER",
-    "AMADEUS_CLIENT_ID",
-    "AMADEUS_CLIENT_SECRET",
-    "AMADEUS_ENV",
+    "API_MAX_SEARCHES",
     "DUFFEL_API_KEY",
     "KIWI_API_KEY",
     "SERPAPI_API_KEY",
@@ -67,13 +64,6 @@ def test_factory_defaults_to_google_flights(monkeypatch):
 
 def test_factory_creates_each_api_provider(monkeypatch):
     _clear_provider_env(monkeypatch)
-    monkeypatch.setenv("AMADEUS_CLIENT_ID", "id")
-    monkeypatch.setenv("AMADEUS_CLIENT_SECRET", "secret")
-    monkeypatch.setenv("AMADEUS_ENV", "test")
-    amadeus = create_provider("amadeus")
-    assert isinstance(amadeus, AmadeusProvider)
-    assert amadeus._base_url == AMADEUS_TEST_URL
-
     monkeypatch.setenv("DUFFEL_API_KEY", "duffel_tok")
     assert isinstance(create_provider("duffel"), DuffelProvider)
 
@@ -93,13 +83,21 @@ def test_factory_rejects_unknown_provider_and_missing_env(monkeypatch):
     with pytest.raises(ValueError, match="Unknown FLIGHT_PROVIDER"):
         create_provider("bogus")
 
-    assert "AMADEUS_CLIENT_ID" in provider_config_problem("amadeus")
-    assert "AMADEUS_CLIENT_SECRET" in provider_config_problem("amadeus")
-    with pytest.raises(ValueError, match="AMADEUS_CLIENT_ID"):
-        create_provider("amadeus")
-
     with pytest.raises(ValueError, match="DUFFEL_API_KEY"):
         create_provider("duffel")
+
+
+def test_api_max_searches_is_read_and_checked(monkeypatch):
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("KIWI_API_KEY", "k")
+    assert create_provider("kiwi").max_searches_per_run == 100
+    monkeypatch.setenv("API_MAX_SEARCHES", "250")
+    assert create_provider("kiwi").max_searches_per_run == 250
+    for bad in ("0", "-5", "lots"):
+        monkeypatch.setenv("API_MAX_SEARCHES", bad)
+        with pytest.raises(ValueError, match="API_MAX_SEARCHES"):
+            create_provider("kiwi")
+    assert create_provider("google").max_searches_per_run is None  # Google has no quota
 
 
 def test_check_config_warns_on_invalid_provider(monkeypatch, caplog):
@@ -190,91 +188,6 @@ async def test_api_base_range_partial_and_total_failure():
 
 
 # ---------------------------------------------------------------------------
-# Amadeus
-# ---------------------------------------------------------------------------
-
-async def test_amadeus_oauth_cache_refresh_and_parsing():
-    calls: list[tuple[str, str, dict]] = []
-    token_count = 0
-    search_count = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal token_count, search_count
-        calls.append((request.method, str(request.url), dict(request.headers)))
-        if request.url.path == "/v1/security/oauth2/token":
-            token_count += 1
-            return httpx.Response(200, json={"access_token": f"tok_{token_count}", "expires_in": 1800})
-        if request.url.path == "/v2/shopping/flight-offers":
-            search_count += 1
-            if search_count == 2:  # force one 401 refresh on second uncached search
-                return httpx.Response(401)
-            assert request.headers["authorization"] == f"Bearer tok_{token_count}"
-            return httpx.Response(200, json={
-                "data": [
-                    {
-                        "price": {"currency": "EUR", "grandTotal": "154.50"},
-                        "itineraries": [{
-                            "segments": [
-                                {
-                                    "departure": {"iataCode": "ATH", "at": "2027-02-01T23:00:00"},
-                                    "arrival": {"iataCode": "MUC", "at": "2027-02-02T00:35:00"},
-                                    "carrierCode": "LH",
-                                    "number": "1753",
-                                },
-                                {
-                                    "departure": {"iataCode": "MUC", "at": "2027-02-02T07:00:00"},
-                                    "arrival": {"iataCode": "LHR", "at": "2027-02-02T08:10:00"},
-                                    "carrierCode": "BA",
-                                    "number": "947",
-                                },
-                            ]
-                        }],
-                    },
-                    {
-                        "price": {"currency": "EUR", "total": "99.00"},
-                        "itineraries": [{
-                            "segments": [{
-                                "departure": {"iataCode": "ATH", "at": "2027-02-01T08:00:00"},
-                                "arrival": {"iataCode": "LHR", "at": "2027-02-01T10:15:00"},
-                                "carrierCode": "A3",
-                                "number": "600",
-                            }]
-                        }],
-                    },
-                ],
-                "dictionaries": {"carriers": {"LH": "Lufthansa", "BA": "British Airways", "A3": "Aegean"}},
-            })
-        return httpx.Response(404)
-
-    clock = FakeClock()
-    provider = AmadeusProvider(
-        client_id="cid", client_secret="csec", env="production",
-        transport=httpx.MockTransport(handler), clock=clock.clock, sleep=clock.sleep,
-    )
-    assert provider._base_url == AMADEUS_PROD_URL
-
-    offers = await provider.search_flights("ATH", "LHR", "2027-02-01")
-    assert len(offers) == 2
-    assert offers[0].price == 99.0 and offers[0].airline == "Aegean" and offers[0].is_direct is True
-    assert offers[0].flight_number == "A3600" and offers[0].departure_time == "08:00"
-    assert offers[1].price == 154.5 and offers[1].airline == "Lufthansa, British Airways"
-    assert offers[1].is_direct is False and offers[1].day_offset == 1
-    assert token_count == 1
-
-    # Second uncached query with direct_only=True hits 401 -> refreshes token -> sends nonStop=true.
-    direct = await provider.search_flights("ATH", "LHR", "2027-02-01", direct_only=True)
-    assert len(direct) == 1 and direct[0].is_direct is True
-    assert token_count == 2
-    assert "nonStop=true" in calls[-1][1]
-
-    # Health check must make zero requests.
-    before = len(calls)
-    assert await provider.check_health() is None
-    assert len(calls) == before
-    await provider.close()
-
-
-# ---------------------------------------------------------------------------
 # Duffel
 # ---------------------------------------------------------------------------
 
@@ -287,6 +200,7 @@ async def test_duffel_request_and_parsing():
         assert request.method == "POST"
         assert request.url.path == "/air/offer_requests"
         assert request.url.params["return_offers"] == "true"
+        assert int(request.url.params["supplier_timeout"]) < 15_000  # below our own HTTP timeout
         assert request.headers["authorization"] == "Bearer duffel_key"
         assert request.headers["duffel-version"] == "v2"
         assert body["data"]["max_connections"] == 0
@@ -345,6 +259,32 @@ async def test_duffel_request_and_parsing():
     assert await provider.check_health() is None
     assert len(seen) == 1
     await provider.close()
+
+
+async def test_prices_in_another_currency_are_refused_not_shown_as_euros():
+    def offer(amount, currency):
+        return {"total_amount": amount, "total_currency": currency, "slices": [{"segments": [{}]}]}
+
+    def provider(*offers):
+        return DuffelProvider(api_key="k", transport=httpx.MockTransport(
+            lambda request: httpx.Response(201, json={"data": {"offers": list(offers)}})))
+
+    with pytest.raises(FlightSearchError, match="GBP, not EUR"):
+        await provider(offer("100.00", "GBP")).search_flights("ATH", "LHR", "2027-03-05")
+    mixed = await provider(offer("90.00", "GBP"), offer("120.00", "EUR")).search_flights("ATH", "LHR", "2027-03-05")
+    assert [(o.price, o.currency) for o in mixed] == [(120.0, "EUR")]
+    assert await provider().search_flights("ATH", "LHR", "2027-03-05") == []
+
+
+async def test_a_long_range_is_limited_to_evenly_spread_days():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(200, json={"offers": []})
+
+    await DummyApiProvider(handler, max_searches_per_run=3).search_flights_range("ATH", "LHR", "2027-01-01", "2027-01-31")
+    assert sorted(asked) == ["2027-01-01", "2027-01-16", "2027-01-31"]
 
 
 # ---------------------------------------------------------------------------
@@ -477,9 +417,32 @@ async def test_serpapi_and_searchapi_params_and_parsing():
     search_api = SearchApiProvider(api_key="search_k", transport=httpx.MockTransport(search_handler))
     direct_search = await search_api.search_flights("ATH", "PAR", "2027-05-10", direct_only=True)
     assert search_requests[0].url.params["flight_type"] == "one_way"
-    assert search_requests[0].url.params["stops"] == "0"
+    assert search_requests[0].url.params["stops"] == "nonstop"
     assert search_requests[0].url.params["api_key"] == "search_k"
     assert [o.price for o in direct_search] == [115.0]
     assert await search_api.check_health() is None
     assert len(search_requests) == 1
     await search_api.close()
+
+
+async def test_serp_apis_get_airport_codes_never_city_codes():
+    asked = []
+
+    def handler(request):
+        asked.append((request.url.params["departure_id"], request.url.params["arrival_id"]))
+        return httpx.Response(200, json={})
+
+    for provider_class in (SerpApiProvider, SearchApiProvider):
+        asked.clear()
+        provider = provider_class(api_key="k", transport=httpx.MockTransport(handler))
+        await provider.search_flights("LON", "PAR", "2027-05-10")
+        await provider.search_flights("BCN", "IST", "2027-05-10")
+        await provider.search_flights("ATH", "SKG", "2027-05-10")
+        assert asked == [("LHR,LGW,STN,LTN,LCY,SEN", "CDG,ORY,BVA"), ("BCN", "IST,SAW"), ("ATH", "SKG")]
+
+
+def test_every_city_code_is_known_to_the_serp_apis():
+    from providers.serp import CITY_CODES
+    from services.airports_data import ALL_AIRPORTS, MULTI_AIRPORT_CITIES
+    assert {code for code, name, _ in ALL_AIRPORTS if "All Airports" in name} == CITY_CODES
+    assert CITY_CODES <= set(MULTI_AIRPORT_CITIES)

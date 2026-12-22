@@ -2,16 +2,18 @@
 import math
 from datetime import date, timedelta
 from html import escape
+from itertools import groupby
 from typing import Optional
 
 from database.models import ACTIVE, PAUSED, Digest, Tracker
 from providers.base import FlightOffer
 from providers.fast_flights import build_google_flights_url
 from services.airports_data import airport_name, region_display_name
-from services.explore_engine import Deal, DealSection, baseline_price
+from services.explore_engine import Deal, DealSearch, DealSection, baseline_price
 from utils.date_parser import describe_window, now_local, today_local
 
 MAX_MESSAGE_LENGTH = 4000
+MAX_GAPS_NAMED = 3
 NUMBER_EMOJIS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
 STATUS_ICONS = {ACTIVE: "🟢", PAUSED: "⏸️"}
 SECTION_TITLES = {
@@ -89,12 +91,14 @@ def offers_block(offers: list[FlightOffer], show_date: bool, direct_only: bool =
 def deal_entry(deal: Deal, index: int, show_discount: bool, direct_only: bool = False) -> str:
     url = build_google_flights_url(deal.origin, deal.arrival or deal.destination, deal.departure_date,
                                    direct_only=direct_only)
-    stops = "🟢 Direct" if deal.is_direct else "🟡 Connecting"
+    # A price_only deal's airline isn't known, and its stops only when direct flights were asked for.
+    stops = "" if deal.price_only and not direct_only else " | 🟢 Direct" if deal.is_direct else " | 🟡 Connecting"
+    airline = "" if deal.price_only else f" ({escape(deal.airline)})"
     return (
         f"{index}. <b>{deal.origin} ✈️ {deal.destination}</b> ({escape(deal.destination_name)})"
         f"{other_airport_note(deal.arrival, deal.destination, '→ lands at')}\n"
         f"💶 {link(bold(eur(deal.price)), url)}{discount_badge(deal.price, deal.baseline_price, show_discount)}"
-        f" | {stops} | 📅 {deal.departure_date} ({escape(deal.airline)})"
+        f"{stops} | 📅 {deal.departure_date}{airline}"
     )
 
 
@@ -160,14 +164,32 @@ def query_scope(airports: int, days: int) -> str:
     return f"{days} days" if days > 1 else ""
 
 
-GOOGLE_UNREACHABLE = ("⚠️ I couldn't reach Google Flights (it may be limiting requests right now). "
+SEARCH_UNREACHABLE = ("⚠️ I couldn't reach the flight search (it may be limiting requests right now). "
                       "Please try again in a few minutes.")
 
 
 def failed_searches_note(failed: int, total: int, what: str = "searches") -> str:
     if not failed:
         return ""
-    return f"⚠️ {failed} of {total} {what} failed (Google may be limiting requests), so some results may be missing."
+    return f"⚠️ {failed} of {total} {what} failed (I may be sending too many requests), so some results may be missing."
+
+
+def skipped_days_note(window: list[str], searched: list[str]) -> str:
+    """When the provider's search limit made us skip days of the window: which ones, or how many if they're scattered."""
+    if len(searched) >= len(window):
+        return ""
+    checked = set(searched)
+    gaps = [list(days) for skipped, days in groupby(window, key=lambda day: day not in checked) if skipped]
+    if len(gaps) > MAX_GAPS_NAMED:
+        return f"ℹ️ To save API searches I checked {len(searched)} of the {len(window)} days, spread evenly."
+    names = ", ".join(short_window(gap[0], gap[-1] if len(gap) > 1 else None) for gap in gaps)
+    return f"⚠️ To save API searches I skipped {names}. Search those dates separately to see their prices."
+
+
+def explore_notes(search: DealSearch) -> str:
+    notes = (skipped_days_note(search.window, search.dates),
+             failed_searches_note(search.failed_queries, search.total_queries))
+    return "\n".join(note for note in notes if note)
 
 
 def split_message(text: str, limit: int = MAX_MESSAGE_LENGTH) -> list[str]:

@@ -1,7 +1,9 @@
 import re
 from datetime import date, datetime, timedelta, tzinfo
 from functools import lru_cache
-from typing import Optional
+from typing import Optional, TypeVar
+
+T = TypeVar("T")
 
 MAX_RANGE_DAYS = 330
 RANGE_SEPARATORS = ["..", ":", " to ", " - "]
@@ -63,6 +65,19 @@ def generate_date_sequence(start_date: str, end_date: str, max_days: Optional[in
         dates.append(current.isoformat())
         current += timedelta(days=1)
     return dates
+
+
+def chunk_dates(dates: list[str], size: int) -> list[list[str]]:
+    return [dates[i:i + size] for i in range(0, len(dates), size)]
+
+
+def spread_dates(dates: list[T], limit: Optional[int]) -> list[T]:
+    """At most `limit` of the dates, or chunks of dates (but at least one), evenly spread, first and last included."""
+    if limit is None or len(dates) <= limit:
+        return dates
+    if limit < 2:
+        return dates[:1]
+    return [dates[i * (len(dates) - 1) // (limit - 1)] for i in range(limit)]
 
 
 def days_ahead_window(days: int, today: Optional[date] = None) -> tuple[str, str]:

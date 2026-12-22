@@ -11,7 +11,7 @@ from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandl
 from bot.deal_buttons import COLLAPSED, remember_deal_buttons
 from bot.delivery import deliver
 from bot.formatting import (
-    GOOGLE_UNREACHABLE, deal_report, eur, failed_searches_note, flight_type_label, progress_text, query_scope,
+    SEARCH_UNREACHABLE, deal_report, eur, explore_notes, flight_type_label, progress_text, query_scope,
     short_window, split_message,
 )
 from bot.lifecycle import RESTART_NOTICE
@@ -27,7 +27,7 @@ from bot.wizard import (
 )
 from providers.slots import search_job
 from services.airports_data import REGION_LABELS, find_region, region_display_name
-from services.explore_engine import find_deals, rank_deals
+from services.explore_engine import confirm_deals, find_deals, rank_deals
 from utils.date_parser import days_ahead_window, describe_window
 
 logger = logging.getLogger(__name__)
@@ -204,6 +204,8 @@ async def _explore_and_report(services: Services, user_data: dict, status: Messa
         with search_job(f"explore {origin}-{region}", interactive=True):  # someone is waiting: goes first
             search = await find_deals(services.provider, origin, region, start_date, end_date,
                                       max_budget=max_budget, on_progress=progress, direct_only=direct_only)
+            sections = await confirm_deals(services.provider, rank_deals(search.deals, sort_mode, limit, region),
+                                           max_budget, direct_only)
     except asyncio.CancelledError:
         notice = RESTART_NOTICE if services.shutting_down else "⏹ Search stopped."
         try:
@@ -212,12 +214,11 @@ async def _explore_and_report(services: Services, user_data: dict, status: Messa
             pass
         raise
 
-    sections = rank_deals(search.deals, sort_mode, limit, region)
-    note = failed_searches_note(search.failed_queries, search.total_queries)
+    note = explore_notes(search)
     bot, chat_id = status.get_bot(), status.chat_id
     if not sections:
         if search.all_failed:
-            await deliver(bot, chat_id, status, [f"{headline}\n\n{GOOGLE_UNREACHABLE}"])
+            await deliver(bot, chat_id, status, [f"{headline}\n\n{SEARCH_UNREACHABLE}"])
             return
         budget_note = f" under {eur(max_budget)}" if max_budget else ""
         await deliver(bot, chat_id, status, [f"{headline}\n\nℹ️ No deals found{budget_note}. Try a wider date window."

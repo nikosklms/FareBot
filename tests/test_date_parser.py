@@ -104,3 +104,14 @@ def test_today_follows_the_bot_timezone(monkeypatch):
     ahead = dp.today_local()
     monkeypatch.setattr(dp, "_bot_timezone", lambda: ZoneInfo("Pacific/Pago_Pago"))  # UTC-11
     assert (ahead - dp.today_local()).days == 1
+
+
+def test_spread_dates_never_repeats_or_exceeds_the_limit():
+    from utils.date_parser import generate_date_sequence, spread_dates
+    for length in range(1, 40):
+        dates = generate_date_sequence("2027-01-01", "2027-03-01")[:length]
+        assert spread_dates(dates, None) == dates
+        for limit in range(0, 45):
+            picked = spread_dates(dates, limit)
+            assert len(picked) == len(set(picked)) == max(1, min(limit, length))
+            assert picked[0] == dates[0] and (limit < 2 or picked[-1] == dates[-1])

@@ -6,6 +6,8 @@ from providers.base import FlightOffer
 from providers.fast_flights import build_google_flights_url
 
 DUFFEL_BASE_URL = "https://api.duffel.com"
+# How long Duffel waits for airlines. Its default is 20 s, longer than our own HTTP timeout (15 s).
+SUPPLIER_TIMEOUT_MS = 10_000
 
 
 class DuffelProvider(ApiFlightProvider):
@@ -39,7 +41,7 @@ class DuffelProvider(ApiFlightProvider):
         response = await self._request(
             "POST",
             f"{self._base_url}/air/offer_requests",
-            params={"return_offers": "true"},
+            params={"return_offers": "true", "supplier_timeout": SUPPLIER_TIMEOUT_MS},
             headers={
                 "Authorization": f"Bearer {self._api_key}",
                 "Duffel-Version": "v2",

@@ -4,9 +4,22 @@ from typing import Any, List, Optional
 from providers.api_base import ApiFlightProvider, calc_day_offset, parse_iso_datetime
 from providers.base import FlightOffer
 from providers.fast_flights import build_google_flights_url
+from services.airports_data import CITY_AIRPORTS, MULTI_AIRPORT_CITIES
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 SEARCHAPI_URL = "https://www.searchapi.io/api/v1/search"
+# Codes that name a city, not an airport. Both APIs document airport codes only, comma-separated for several.
+CITY_CODES = {code for code, _, _ in CITY_AIRPORTS} | {"LON"}
+
+
+def _destination_ids(code: str) -> str:
+    """The city's airports, in one request: LON -> LHR,LGW,..., and IST -> IST,SAW like the Google provider."""
+    return ",".join(c for c in MULTI_AIRPORT_CITIES.get(code, [code]) if c not in CITY_CODES)
+
+
+def _origin_ids(code: str) -> str:
+    """Only a city code stands for several airports here: someone leaving from BCN doesn't mean Girona."""
+    return _destination_ids(code) if code in CITY_CODES else code
 
 
 def _extract_typical_range(data: dict[str, Any]) -> tuple[Optional[float], Optional[float]]:
@@ -112,8 +125,8 @@ class SerpApiProvider(ApiFlightProvider):
     ) -> List[FlightOffer]:
         params: dict[str, Any] = {
             "engine": "google_flights",
-            "departure_id": origin,
-            "arrival_id": destination,
+            "departure_id": _origin_ids(origin),
+            "arrival_id": _destination_ids(destination),
             "outbound_date": departure_date,
             "type": "1" if return_date else "2",
             "currency": currency,
@@ -149,8 +162,8 @@ class SearchApiProvider(ApiFlightProvider):
     ) -> List[FlightOffer]:
         params: dict[str, Any] = {
             "engine": "google_flights",
-            "departure_id": origin,
-            "arrival_id": destination,
+            "departure_id": _origin_ids(origin),
+            "arrival_id": _destination_ids(destination),
             "outbound_date": departure_date,
             "flight_type": "round_trip" if return_date else "one_way",
             "currency": currency,
@@ -159,7 +172,7 @@ class SearchApiProvider(ApiFlightProvider):
         if return_date:
             params["return_date"] = return_date
         if direct_only:
-            params["stops"] = "0"  # SearchApi: 0 = nonstop only
+            params["stops"] = "nonstop"
 
         response = await self._request("GET", self._url, params=params)
         payload = await self._json(response)

@@ -20,6 +20,7 @@ class FlightOffer:
     day_offset: int = 0
     typical_min: Optional[float] = None
     typical_max: Optional[float] = None
+    price_only: bool = False  # a day's lowest price; its airline, times and stops aren't known
     retrieved_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -36,7 +37,7 @@ class ProviderStats:
 
 
 class FlightSearchError(Exception):
-    """Google Flights couldn't be searched (rate limiting, network or server errors).
+    """Flights couldn't be searched (rate limiting, network or server errors).
 
     Distinct from an empty result, which means the search worked and found no flights.
     """
@@ -55,6 +56,10 @@ class PartialSearchError(FlightSearchError):
 class AbstractFlightProvider(ABC):
     # Requests the provider runs in parallel, used for time estimates.
     concurrency: int = 1
+    # Most searches one /search, /explore or digest may send, or None. Limits longer date windows to some of their days.
+    max_searches_per_run: Optional[int] = None
+    # How many consecutive days one search_days() request can cover.
+    days_per_search: int = 1
 
     def average_latency(self) -> float:
         """Average seconds per query, used for time estimates."""
@@ -90,6 +95,12 @@ class AbstractFlightProvider(ABC):
     ) -> List[FlightOffer]:
         """Fetch matching flight offers for the given criteria."""
         pass
+
+    async def search_days(self, origin: str, destination: str, dates: list[str], currency: str = "EUR",
+                          direct_only: bool = False) -> List[FlightOffer]:
+        """Prices for up to days_per_search consecutive days in one request, used to scan whole regions.
+        A provider that covers several days returns each day's lowest price as a price_only offer."""
+        return await self.search_flights(origin, destination, dates[0], currency=currency, direct_only=direct_only)
 
     @abstractmethod
     async def search_flights_range(

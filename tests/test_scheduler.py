@@ -216,7 +216,7 @@ async def test_digest_says_when_google_could_not_be_searched(bot, provider):
     provider.search_flights = failing
     digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
     await send_digest(bot.services, bot.app.bot, digest.id)
-    assert "couldn't reach Google Flights" in bot.telegram.last_text
+    assert "couldn't reach the flight search" in bot.telegram.last_text
 
 
 async def test_removed_users_stop_getting_alerts(bot, provider, monkeypatch):
@@ -611,7 +611,7 @@ async def test_digest_final_retry_delivers_partial_or_unreachable_without_retryi
     final_retry = DigestRetry(digest.id, DIGEST_RETRIES, now_local() + timedelta(minutes=30))
 
     await digest_job(digest_context(bot, final_retry))
-    assert "couldn't reach Google Flights" in bot.telegram.last_text
+    assert "couldn't reach the flight search" in bot.telegram.last_text
     assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
 
     # On the final retry with >50% failures but some deals found, deliver the partial deals.
@@ -706,3 +706,80 @@ async def test_unschedule_digest_removes_pending_retry_and_retry_removes_weekly_
     await digest_job(digest_context(bot, retry_job.data))
     assert (await bot.services.db.get_digest(digest.id)).status == PAUSED
     assert bot.app.job_queue.get_jobs_by_name(digest_job_name(digest.id)) == ()
+
+
+def blocked_after(provider, worked: int):
+    """The provider answers `worked` searches, then fails like a rate-limited one. Returns the searches made."""
+    from providers.base import FlightSearchError
+    asked = []
+
+    async def search(origin, destination, departure_date, *args, **kwargs):
+        asked.append(destination)
+        if len(asked) > worked:
+            raise FlightSearchError("blocked")
+        return [FlightOffer(origin, destination, departure_date, price=40.0 + len(asked), airline="Air")]
+
+    provider.search_flights = search
+    return asked
+
+
+async def test_digest_retry_searches_only_what_failed_and_reports_everything(bot, provider):
+    from daemon.scheduler import digest_job, digest_retry_name
+
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1, max_results=20)
+    first = blocked_after(provider, worked=2)
+    await digest_job(digest_context(bot, digest.id))
+    assert len(first) == 6
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    assert {code for code, _ in retry_job.data.found} == set(first[:2])
+
+    second = blocked_after(provider, worked=6)
+    await digest_job(digest_context(bot, retry_job.data))
+    assert sorted(second) == sorted(first[2:])  # the 2 that worked aren't searched again
+    report = bot.telegram.last_text
+    assert "failed" not in report
+    # Deals from both attempts are in it (at most two per country, so not all six).
+    assert any(f"✈️ {code}</b>" in report for code in first[:2])
+    assert any(f"✈️ {code}</b>" in report for code in second)
+
+
+async def test_digest_retry_time_counts_from_the_end_of_the_search(bot, provider, monkeypatch):
+    from datetime import datetime, timedelta
+    from daemon.scheduler import digest_job, digest_retry_name
+    from providers.base import FlightSearchError
+
+    now = [datetime(2027, 1, 10, 15, 0, tzinfo=timezone.utc)]
+    monkeypatch.setattr("daemon.scheduler.now_local", lambda tz=None: now[0])
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+
+    async def slow_and_blocked(*args, **kwargs):
+        now[0] += timedelta(minutes=1)  # 6 searches: the digest takes 6 minutes
+        raise FlightSearchError("blocked")
+
+    provider.search_flights = slow_and_blocked
+    await digest_job(digest_context(bot, digest.id))
+    assert "I'll try again at 15:21" in bot.telegram.last_text
+
+    # A search that ends too close to the deadline promises nothing, since the retry would come too late.
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    retry_job.schedule_removal()
+    now[0] = retry_job.data.deadline - timedelta(minutes=18)
+    await digest_job(digest_context(bot, retry_job.data))
+    assert "try again at" not in bot.telegram.last_text and "couldn't run" in bot.telegram.last_text
+    assert bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id)) == ()
+
+
+async def test_expired_digest_retry_replaces_the_promise_to_try_again(bot, provider):
+    from datetime import timedelta
+    from daemon.scheduler import digest_job, digest_retry_name
+    from utils.date_parser import now_local
+
+    digest = await bot.services.db.create_digest(USER_ID, "ATH", "oceania", days_ahead=1)
+    provider.search_flights = failing
+    await digest_job(digest_context(bot, digest.id))
+    assert "I'll try again at" in bot.telegram.last_text
+    [retry_job] = bot.app.job_queue.get_jobs_by_name(digest_retry_name(digest.id))
+    retry_job.data.deadline = now_local() - timedelta(seconds=1)
+    await digest_job(digest_context(bot, retry_job.data))
+    assert "couldn't be finished in time" in bot.telegram.last_text
+    assert f"next {digest.delivery_day} at {digest.delivery_time}" in bot.telegram.last_text

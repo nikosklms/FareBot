@@ -7,7 +7,7 @@
 
 ---
 
-A Telegram bot that watches flight prices for you (Google Flights by default, or Amadeus, Duffel, Kiwi, SerpApi, or SearchApi). Search a route, track it until it drops under your budget, or scan a whole region for the best deals from your airport.
+A Telegram bot that watches flight prices for you (Google Flights by default, or Ignav, Duffel, Kiwi, SerpApi, or SearchApi). Search a route, track it until it drops under your budget, or scan a whole region for the best deals from your airport.
 
 <p align="center">
   <img src="assets/price-alert.jpg" width="420" alt="A FareBot price drop alert on an iPhone lock screen: SKG to London, 2 to 15 November">
@@ -25,7 +25,7 @@ A Telegram bot that watches flight prices for you (Google Flights by default, or
 - **`/digest`** runs an explore search every week and sends you the results at a time you pick.
 - **`/mytracks`** lists your trackers and digests. You can edit, pause, share or delete them.
 
-FareBot is meant to be self-hosted for yourself and a few friends. Anyone else who messages it sends you an access request, which you approve or deny with one tap. As the admin you also get `/users` to manage people and `/stats` for usage; by default everyone else can have 3 active trackers and digests and search up to 180 days at a time (see [Admin tools](#admin-tools)). It doesn't need an API key: it reads the same data the Google Flights website shows, using [fast-flights](https://github.com/AWeirdDev/flights) — or you can plug in an API key for Amadeus, Duffel, Kiwi, SerpApi, or SearchApi (see [Flight providers](#flight-providers)).
+FareBot is meant to be self-hosted for yourself and a few friends. Anyone else who messages it sends you an access request, which you approve or deny with one tap. As the admin you also get `/users` to manage people and `/stats` for usage; by default everyone else can have 3 active trackers and digests and search up to 180 days at a time (see [Admin tools](#admin-tools)). It doesn't need an API key: it reads the same data the Google Flights website shows, using [fast-flights](https://github.com/AWeirdDev/flights) — or you can plug in an API key for Ignav, Duffel, Kiwi, SerpApi, or SearchApi (see [Flight providers](#flight-providers)).
 
 ## Setup
 
@@ -59,13 +59,17 @@ Google Flights (`google`, via `fast-flights`) is the default and needs no key. I
 | `FLIGHT_PROVIDER` | Required `.env` variables | Notes |
 | --- | --- | --- |
 | `google` *(default)* | None | Direct Google Flights scraper (no API key). |
-| `amadeus` | `AMADEUS_CLIENT_ID`, `AMADEUS_CLIENT_SECRET` | Optional `AMADEUS_ENV=test` for the sandbox (`production` by default). |
-| `duffel` | `DUFFEL_API_KEY` | Duffel API v2. |
-| `kiwi` | `KIWI_API_KEY` | Kiwi Tequila v2. Searches a whole date range in one request; no typical-price baseline. |
+| `ignav` | `IGNAV_API_KEY` | Best for `/explore` and digests: one request returns the lowest price of each day for up to 31 days. Optional `IGNAV_MARKET` (`GR` by default) must be a country that pays in EUR. No typical-price baseline, so no discounts. |
+| `duffel` | `DUFFEL_API_KEY` | Duffel API v2. The account must bill in EUR: prices in another currency are refused. Searches beyond [1,500 per booking](https://duffel.com/pricing) cost extra, and FareBot never books. |
+| `kiwi` | `KIWI_API_KEY` | Kiwi Tequila v2, for existing partners (new ones are by invitation). A tracker's date range is one request; no typical-price baseline. |
 | `serpapi` | `SERPAPI_API_KEY` | Google Flights data with typical price ranges. |
 | `searchapi` | `SEARCHAPI_API_KEY` | Google Flights data with typical price ranges. |
 
-API providers reuse the same cache, slot scheduler and `Retry-After` backoff, and skip the daily health check so they never spend quota on it. They also leave metro city codes intact instead of fanning out per airport.
+**Watch your quota.** `/explore` and digests send one search per destination per day: Europe for 30 days is about 1,080, while SerpApi's free plan has 250 a month. So with an API provider, each `/search`, `/explore`, digest or tracker check sends at most `API_MAX_SEARCHES` searches (100 by default). Longer windows are checked on fewer, evenly spread days, and the results of `/search`, `/explore` and digests say so. An explore always checks at least one day per destination. Trackers and digests repeat, so count those too: a 30-day tracker checked every 6 hours is 120 searches a day.
+
+Ignav needs far fewer: Europe for 30 days is about 36 requests, plus one for each deal shown, to find its airline, stops and exact price. A 30-day tracker check is at most 6. Ignav skips whole months instead of single days: with the default limit Europe is fully covered up to 62 days, and beyond that the results name the dates left out. `API_MAX_SEARCHES=400` covers any window. Only a `/search` over a date range still sends one per day. New accounts get [1,000 free requests once](https://ignav.com/pricing), then pay per request.
+
+API providers reuse the same cache, slot scheduler and `Retry-After` backoff, and skip the daily health check so they never spend quota on it. A city with several airports is one request, not one per airport.
 
 ## Admin tools
 

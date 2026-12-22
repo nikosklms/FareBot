@@ -1,5 +1,6 @@
 import asyncio
 
+from bot.formatting import short_window
 from providers.base import FlightOffer
 from tests.fakes import future
 
@@ -195,7 +196,16 @@ async def test_search_says_when_google_could_not_be_reached(bot, provider):
 
     await bot.send(f"/search ATH LON {future(11)}")
     await bot.finish_background_task()
-    assert "couldn't reach Google Flights" in bot.telegram.last_text
+    assert "couldn't reach the flight search" in bot.telegram.last_text
+
+
+async def test_search_limit_checks_fewer_days_and_says_so(bot, provider):
+    provider.max_searches_per_run = 3
+    provider.offers = lambda origin, destination, day: [FlightOffer(origin, destination, day, price=50.0, airline="Air")]
+    await bot.send(f"/search ATH LON {future(10)}..{future(20)}")
+    await bot.finish_background_task()
+    assert [day for _, _, day, _ in provider.queries] == [future(10), future(15), future(20)]
+    assert f"skipped {short_window(future(11), future(14))}, {short_window(future(16), future(19))}." in bot.telegram.last_text and "€50.00" in bot.telegram.last_text
 
 
 async def test_calendar_rejects_ranges_over_330_days(bot):

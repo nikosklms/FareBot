@@ -131,3 +131,14 @@ def test_deal_report_forwards_direct_only_to_google_flights_links():
     report_any = deal_report("<b>Title</b>", [DealSection("price", [deal])], direct_only=False)
     assert direct_url in report_direct and any_url not in report_direct
     assert any_url in report_any and direct_url not in report_any
+
+
+def test_skipped_days_are_named_unless_they_are_scattered():
+    from bot.formatting import short_date, skipped_days_note
+    from tests.fakes import future
+    window = [future(d) for d in range(1, 11)]
+    assert skipped_days_note(window, window) == skipped_days_note([], []) == ""
+    assert f"skipped {short_date(future(3))}. " in skipped_days_note(window, window[:2] + window[3:])
+    two = skipped_days_note(window, [window[0], window[4], window[9]])
+    assert f"{short_date(future(2))} ➔ {short_date(future(4))}, {short_date(future(6))} ➔ {short_date(future(9))}." in two
+    assert "5 of the 10 days, spread evenly" in skipped_days_note(window, window[::2])
